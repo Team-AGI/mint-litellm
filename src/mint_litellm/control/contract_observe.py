@@ -469,6 +469,15 @@ _APPROVED_CONTRACTS = (
     " FROM mint.tool_contracts t WHERE t.server_id=%s AND t.status='approved'"
     " AND t.instance_id = ANY(%s)"
     " UNION ALL"
+    # 배포 계약의 보안 설정 열은 해시와 따로 비교한다(열만 바뀌어도 어긋남으로 본다).
+    " SELECT d.instance_id, 'setting', v.item, v.value FROM mint.deployment_contracts d"
+    " CROSS JOIN LATERAL (VALUES ('auth_type', d.auth_type), ('transport', d.transport),"
+    " ('oauth_issuer', coalesce(d.issuer, '')),"
+    " ('oauth_scopes', coalesce((SELECT string_agg(x, ' ' ORDER BY x)"
+    " FROM unnest(d.oauth_scopes) x), '')),"
+    " ('url', coalesce(d.url_sha256, ''))) AS v(item, value)"
+    " WHERE d.server_id=%s AND d.status='approved' AND d.instance_id = ANY(%s)"
+    " UNION ALL"
     " SELECT instance_id, 'setting', 'guardrail_mode', mode FROM mint.settings"
     " WHERE instance_id = ANY(%s)"
     " UNION ALL"
@@ -516,8 +525,8 @@ def _track(ctx: Context, server_id: str, differing: bool, grace_seconds: int) ->
 
 
 def compare_instances(ctx: Context, grace_seconds: int = 0) -> int:
-    """같은 서버를 계약 관리하는 다른 인스턴스의 승인 계약(배포·도구 정의)과 보안 설정(가드레일
-    모드·활성 정책 묶음)을 비교한다.
+    """같은 서버를 계약 관리하는 다른 인스턴스의 승인 계약(배포·도구 정의)과 보안 설정(배포 계약의
+    인증 방식·OAuth 발급자와 범위·전송·주소, 가드레일 모드, 활성 정책 묶음)을 비교한다.
 
     어긋나면 경보와 배포 변경 사건을 바로 내고, 차이가 ``grace_seconds`` 넘게 남으면 이
     인스턴스의 그 서버 호출을 막는다(차이를 처음 본 시각부터 센다. 0이면 바로 막는다).
@@ -553,7 +562,7 @@ def compare_instances(ctx: Context, grace_seconds: int = 0) -> int:
                         (r["instance_id"], r["kind"], r["item"], r["sha256"])
                         for r in fetchall(
                             ctx.conn, _APPROVED_CONTRACTS,
-                            (server_id, peers, server_id, peers, peers, peers),
+                            (server_id, peers, server_id, peers, server_id, peers, peers, peers),
                         )
                     ),
                 )

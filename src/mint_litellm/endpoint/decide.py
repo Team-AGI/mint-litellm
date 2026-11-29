@@ -108,6 +108,8 @@ class ResultBody(BaseModel):
     # unknown: 훅이 도구가 실행됐는지 모른다고 보고(중단·시간 초과 등)
     outcome: Literal["success", "error", "unknown"]
     size_bytes: int | None = Field(default=None, ge=0, le=2**40)
+    # 결과의 내용 블록 수(원격 경로의 ``len(content)``와 같은 정의). 옛 단말은 보내지 않는다.
+    items: int | None = Field(default=None, ge=0, le=2**31)
     # 단말이 그 서버에 대해 받아 둔 결정 버전(옛 단말은 보내지 않는다: 최신 버전으로 본다).
     decision_version: int | None = Field(default=None, ge=1, le=2**31)
 
@@ -713,6 +715,8 @@ def make_router(
                 ctx, exception_type="client_report", http_status=None, deps=runtime.result_deps
             )
         else:
+            if body.items is not None:
+                ctx["result_items"] = body.items  # 대량 추출 탐지가 읽는 항목 수
             await observe_response(
                 ctx,
                 is_error=body.outcome == "error",

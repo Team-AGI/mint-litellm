@@ -160,6 +160,41 @@ def test_a_result_report_is_recorded_once_for_the_key_that_made_the_decision(tmp
     assert event.payload["decision_ref"] == reference
 
 
+def test_a_contract_hands_its_declared_folders_to_the_decision():
+    declared = ExecContract(
+        executable="/usr/bin/node", argv=["/opt/srv/index.js"], executable_sha256="ab" * 32,
+        file_access=[{"path": "/srv/docs", "mode": "ro"}, {"path": "/srv/out", "mode": "rw"}],
+    )
+    assert declared.resolved("srv-1").file_access == ("/srv/docs", "/srv/out")
+    assert CONTRACT.resolved("srv-1").file_access == ()
+    assert "file_access" not in declared.resolved("srv-1").model_dump()
+
+
+def test_a_reported_item_count_reaches_the_response_event(tmp_path):
+    client, h = build(tmp_path)
+    reference = _allowed_reference(client)
+    report = {"reference": reference, "outcome": "success", "size_bytes": 12, "items": 7}
+    assert post(client, "/mint/v1/result", report).json() == {"recorded": True}
+    (event,) = h.store.of_kind("call_response_received")
+    assert event.payload["items"] == 7 and event.payload["size_bytes"] == 12
+
+
+def test_a_report_without_the_item_count_is_still_accepted(tmp_path):
+    client, h = build(tmp_path)
+    reference = _allowed_reference(client)
+    report = {"reference": reference, "outcome": "success", "size_bytes": 12}
+    assert post(client, "/mint/v1/result", report).json() == {"recorded": True}
+    (event,) = h.store.of_kind("call_response_received")
+    assert event.payload["items"] is None
+
+
+def test_a_negative_item_count_is_rejected(tmp_path):
+    client, _ = build(tmp_path)
+    reference = _allowed_reference(client)
+    report = {"reference": reference, "outcome": "success", "items": -1}
+    assert post(client, "/mint/v1/result", report).status_code == 422
+
+
 def test_error_and_unknown_reports_are_kept_apart(tmp_path):
     client, h = build(tmp_path)
     errored = _allowed_reference(client)

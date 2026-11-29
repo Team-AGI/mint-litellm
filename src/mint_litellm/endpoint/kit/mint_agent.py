@@ -866,12 +866,13 @@ def report_result(
         return False
     if failed:
         # 사용자가 중단한 호출은 도구가 실행됐는지 알 수 없다.
-        outcome, size = ("unknown" if event.get("is_interrupt") else "error"), None
+        outcome, size, items = ("unknown" if event.get("is_interrupt") else "error"), None, None
     else:
         outcome = "success"
         size = len(json.dumps(event.get("tool_response", "")).encode("utf-8"))
+        items = result_items(event.get("tool_response"))
     sent = send_result(
-        reference, called_server.strip(), outcome, size,
+        reference, called_server.strip(), outcome, size, items,
         url=url, key=key, state_dir=state_dir, post=post, http_timeout=http_timeout,
     )  # fmt: skip
     if sent:
@@ -882,11 +883,22 @@ def report_result(
     return sent
 
 
+def result_items(response: object) -> int | None:
+    """결과의 내용 블록 수. 서버 쪽 원격 경로가 세는 ``len(content)``와 같은 정의이다.
+
+    모양을 모르면(문자열 등) 비운다.
+    """
+    if isinstance(response, dict):
+        response = response.get("content")
+    return len(response) if isinstance(response, list) else None
+
+
 def send_result(
     reference: str,
     server: str,
     outcome: str,
     size: int | None,
+    items: int | None = None,
     *,
     url: str,
     key: str,
@@ -898,6 +910,8 @@ def send_result(
     payload: dict[str, Any] = {"reference": reference, "outcome": outcome}
     if size is not None:
         payload["size_bytes"] = size
+    if items is not None:
+        payload["items"] = items  # 옛 서버는 모르는 필드를 거부하지 않도록 값이 있을 때만 보낸다.
     try:
         with open(os.path.join(KIT_DIR, VERSIONS_FILE), encoding="utf-8") as handle:
             version = json.load(handle)["versions"].get(server)
@@ -3142,7 +3156,7 @@ def relay(source: Any, sink: Any, watch: Callable[[bytes], None] | None) -> None
 
 
 Judge = Callable[[str, "dict[str, Any]"], "str | None"]  # (도구, 인자) -> 판정 참조, 거부면 Refuse
-Outcome = Callable[[str, str, "int | None"], None]  # (판정 참조, 결과, 크기)
+Outcome = Callable[[str, str, "int | None", "int | None"], None]  # (판정 참조, 결과, 크기, 항목 수)
 
 
 class Mediator:
@@ -3302,10 +3316,15 @@ class Mediator:
             return
         result = msg.get("result")
         failed = "error" in msg or (isinstance(result, dict) and result.get("isError") is True)
-        self._report(self.allowed.pop(key), "error" if failed else "success", len(line))
+        items = None if failed else result_items(result)
+        self._report(self.allowed.pop(key), "error" if failed else "success", len(line), items)
 
-    def _report(self, reference: str, outcome: str, size: int | None) -> None:
-        threading.Thread(target=self.outcome, args=(reference, outcome, size), daemon=True).start()
+    def _report(
+        self, reference: str, outcome: str, size: int | None, items: int | None = None
+    ) -> None:
+        threading.Thread(
+            target=self.outcome, args=(reference, outcome, size, items), daemon=True
+        ).start()
 
 
 def relays(tap: Any) -> tuple[Callable[..., None], Callable[..., None]]:
@@ -3352,9 +3371,9 @@ def mediator_for(
         reference = answer.get("reference")
         return str(reference) if reference else None
 
-    def outcome(reference: str, result: str, size: int | None) -> None:
+    def outcome(reference: str, result: str, size: int | None, items: int | None = None) -> None:
         send_result(
-            reference, server, result, size,
+            reference, server, result, size, items,
             url=url, key=key, state_dir=state_dir, post=post, http_timeout=http_timeout,
         )  # fmt: skip
 

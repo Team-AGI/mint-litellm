@@ -32,7 +32,9 @@ def decide(h, **hook):
     return asyncio.run(evaluate_request(request(**hook), h.deps))
 
 
-def sent_patterns(tmp_path, arguments, *, conditions=None, egress=(), markers=None, host=None):
+def sent_patterns(
+    tmp_path, arguments, *, conditions=None, egress=(), markers=None, host=None, file_access=()
+):
     calls = []
     snap = snapshot(
         server=MANAGED_SERVER,
@@ -47,7 +49,8 @@ def sent_patterns(tmp_path, arguments, *, conditions=None, egress=(), markers=No
             return markers
 
         h.deps = replace(h.deps, secret_markers=fetch)
-    outcome = decide(h, arguments=arguments, resolved=resolved_server(host=host))
+    resolved = resolved_server(host=host, file_access=file_access)
+    outcome = decide(h, arguments=arguments, resolved=resolved)
     assert outcome.allowed, outcome.error
     assert has_only_policy_fields(calls[0])
     return calls[0]["arguments"]["patterns"]
@@ -315,6 +318,43 @@ def test_response_scan_defaults_to_mask_and_follows_the_approval(tmp_path):
     snap = snapshot(approvals=(approval(conditions={"response_scan": "block"}),))
     chosen = decide(harness(tmp_path, snap, evaluate=evaluator()))
     assert chosen.context["result_policy"]["response_scan"] == "block"
+
+
+@pytest.mark.parametrize(("arguments", "outside"), [
+    ({"path": "/srv/docs/a.txt", "n": 3}, False),
+    ({"path": "/srv/docs"}, False),
+    ({"path": "/etc/passwd"}, True),
+    ({"path": "/srv/docs/../x"}, True),
+    ({"path": "/srv/docs2/a"}, True),
+    ({"url": "https://x.test/a/b", "query": "report", "file": "notes/a.md"}, False),
+    ({"path": r"C:\Work\Docs\a.txt"}, True),
+])
+def test_declared_file_access_is_the_allowed_folder_of_a_local_server(
+    tmp_path, arguments, outside
+):
+    got = sent_patterns(tmp_path, arguments, file_access=("/srv/docs",))
+    assert got["path_traversal"] is outside
+
+
+def test_declared_windows_folder_matches_either_slash_and_any_case(tmp_path):
+    declared = (r"C:\Work\Docs",)
+    for text, outside in ((r"C:\Work\Docs\a.txt", False), ("c:/work/docs/a.txt", False),
+                          (r"C:\Work\Other\a.txt", True)):
+        got = sent_patterns(tmp_path, {"p": text}, file_access=declared)
+        assert got["path_traversal"] is outside
+
+
+def test_without_declared_file_access_or_with_an_explicit_choice_nothing_changes(tmp_path):
+    args = {"p": "/etc/passwd"}
+    assert sent_patterns(tmp_path, args)["path_traversal"] is False
+    unrestricted = {"allowed_paths_unrestricted": True}
+    assert sent_patterns(
+        tmp_path, args, conditions=unrestricted, file_access=("/srv/docs",)
+    )["path_traversal"] is False
+    listed = {"allowed_paths": ["/etc"]}
+    assert sent_patterns(
+        tmp_path, args, conditions=listed, file_access=("/srv/docs",)
+    )["path_traversal"] is False
 
 
 @pytest.mark.parametrize("bad", ["off", "", 1, None, ["mask"]])
