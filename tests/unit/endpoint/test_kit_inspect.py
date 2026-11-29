@@ -208,7 +208,7 @@ def test_windows_refuses_without_calling_the_server(tmp_path, folder, monkeypatc
     monkeypatch.setattr(kit_module.sys, "platform", "win32")
     gateway, lines = InspectGateway(packs=data), []
     assert kit_module.run_inspect(kit, gateway, "ins-1", out=lines.append) == 1
-    assert lines == ["이 단말에서는 검사할 수 없습니다"] and gateway.calls == []
+    assert lines == [kit_module.NO_INSPECT_TEXT_OTHER] and gateway.calls == []
 
 
 def test_an_unknown_target_or_missing_key_says_so(tmp_path, folder):

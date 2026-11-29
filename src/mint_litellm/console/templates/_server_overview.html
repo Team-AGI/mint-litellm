@@ -1,8 +1,8 @@
 {% import "macros.html" as m %}
 <dl class="detail">
   <dt>전송</dt><dd>{{ L.pick(L.TRANSPORT, s.transport) }}</dd>
-  <dt>인증</dt><dd>{{ L.pick(L.AUTH_TYPE, s.auth_type) }}</dd>
-  <dt>등록자</dt><dd>{{ s.registered_by | who }}</dd>
+  <dt>인증</dt><dd>{{ L.pick(L.AUTH_TYPE, s.auth_type) }}{% if needs_auth %} · <span class="badge wait">서버가 인증을 요구함</span> LiteLLM 콘솔의 MCP 서버 설정에서 인증을 등록하십시오{% endif %}</dd>
+  <dt>등록자</dt><dd>{{ registered_by_name or (s.registered_by | who) }}</dd>
   <dt>마지막 관측</dt><dd>{{ s.last_observed_at | when }}</dd>
   {% if s.identity_kind == 'stdio' %}<dt>실행 계약</dt><dd>{{ m.copy_hash(s.exec_contract_sha256) if s.exec_contract_sha256 else '—' }}</dd>
   {% else %}<dt>주소</dt><dd>{{ m.copy_hash(s.url_sha256) if s.url_sha256 else '—' }}</dd>{% endif %}

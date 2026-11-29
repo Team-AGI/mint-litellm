@@ -95,3 +95,11 @@ def test_a_missing_kit_is_explained_not_a_traceback(tmp_path, capsys):
     for words in (["server", "list"], ["doctor"], ["config", "list"], ["requests"]):
         assert mint_kit.main([*words, "--kit", str(tmp_path)]) == mint_kit.EXIT_LINK
         assert "MINT가 이 PC에 설치돼 있지 않습니다" in capsys.readouterr().err
+
+
+def test_mint_help_is_a_command_through_the_real_entry(capsys):
+    assert mint_kit.main(["help"]) == 0
+    assert capsys.readouterr().out == mint_kit.HELP_TEXT
+    with pytest.raises(SystemExit) as done:
+        mint_kit.main(["help", "server", "add"])
+    assert done.value.code == 0 and "--from" in capsys.readouterr().out
