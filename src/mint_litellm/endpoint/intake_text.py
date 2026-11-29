@@ -5,6 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 REASON = {
+    "REPUTATION_LOW": "출처 평판을 관리자가 확인해야 합니다",
+    "MALWARE_SUSPECTED": "악성 의심 규칙에 걸려 관리자가 확인해야 합니다",
+    "MALICIOUS_PACKAGE": "악성 패키지 DB에 오른 구성요소가 있습니다",
+    "CREDENTIALS_REQUIRED": "서버가 인증을 요구합니다(관리자가 인증을 설정해야 쓸 수 있습니다)",
     "NAME_INVALID": "패키지 이름 형식이 맞지 않습니다",
     "VERSION_INVALID": "판본 형식이 맞지 않습니다",
     "COMMAND_INVALID": "명령 이름 형식이 맞지 않습니다",
@@ -42,9 +46,9 @@ NEXT_REVIEW = "관리자 검토 중"
 NEXT_VERSION = "판본을 바꿔 다시 신청"
 NEXT_FIX = "신청 내용을 고쳐 다시 신청"
 NEXT_NONE = "없음"
-NEXT_INSPECT = "단말 검사 필요 · s로 시작"
+NEXT_INSPECT = "단말 검사 필요 · mint request inspect(화면에서는 s 키)"
 NEXT_FIRST_RUN = "승인 뒤 PC 첫 실행 때 검사"
-NEXT_ENDED = "다시 쓰려면 사용 요청: mint request access <서버>"
+NEXT_ENDED = "다시 쓰려면 사용 요청(mint request access <서버>) · 폐기된 서버는 새로 신청"
 REASON_INSPECT = "단말 검사가 필요합니다"
 UNKNOWN = "자동 검사로 판별하지 못했습니다"
 

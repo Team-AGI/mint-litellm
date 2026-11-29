@@ -210,7 +210,7 @@ def test_malware_and_reputation_results_read_in_korean_on_both_tabs(world):
                     " 'inst1', %s, %s, 1, %s, %s, 'm', %s::jsonb)",
                     intake, name, result, reason, _json.dumps(inputs))
     client = world.session_client("admin")
-    html = client.get(f"/intakes/{intake}?tab=source").text
+    html = client.get(f"/intakes/{intake}?tab=source").text.replace("<wbr>", "")
     assert "악성 DB 0건 · 의심 규칙 2건(시험 파일에서만 1건) · 기능: 파일 삭제 · 외부 통신" in html
     assert "리버스 셸 · pkg/x.js:9" in html and "시험 파일에서만" in html
     assert "유명 패키지와 닮은 이름(타이포스쿼팅) · 닮은 패키지 requests" in html

@@ -60,7 +60,7 @@ def test_the_separation_message_names_the_rule_in_plain_words():
 
 def test_the_staff_row_follows_the_inspection_state():
     row = {"status": "indeterminate", "reason": "check_failed:INSPECTION_FAILED", "inspect": True}
-    assert intake_text.next_of(row) == "단말 검사 필요 · s로 시작"
+    assert intake_text.next_of(row) == "단말 검사 필요 · mint request inspect(화면에서는 s 키)"
     assert intake_text.reason_of(row) == "단말 검사가 필요합니다"
     plain = {**row, "inspect": False}
     assert intake_text.next_of(plain) == "관리자 검토 중"

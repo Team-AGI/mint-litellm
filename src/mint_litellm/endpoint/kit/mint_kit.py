@@ -4516,6 +4516,11 @@ ACCESS_PATH = "/mint/v1/endpoint/access-requests"
 ACCESS_WORD = {"open": "승인 대기", "resolved": "승인됨", "rejected": "거절됨",
                "cancelled": "취소됨"}  # fmt: skip
 ACCESS_DONE = {"lift": "차단 해제됨", "grant": "사용 허용됨", "temp": "30분 허용됨"}
+# 권한 요청을 연 사유 코드의 화면 이름(내부 코드를 그대로 보이지 않는다)
+ACCESS_REASON = {"DENIED": "관리자 차단", "TOOL_NOT_IN_APPROVAL": "승인 범위 밖 도구",
+                 "APPROVAL_ABSENT": "승인 없음", "APPROVAL_EXPIRED": "승인 만료",
+                 "APPROVAL_REVOKED": "승인 철회", "CALL_APPROVAL_REQUIRED": "호출마다 승인",
+                 "CALL_APPROVAL_DENIED": "호출 승인 거절"}  # fmt: skip
 PACK_PATH = "/mint/v1/endpoint/packs"
 NO_GATEWAY = "게이트웨이에 닿지 못함"
 
@@ -5355,8 +5360,8 @@ def access_rows(me: dict | None) -> list[dict]:
         if not isinstance(r, dict):
             continue
         status = str(r.get("status") or "")
-        reason = r.get("decision_note") or ACCESS_DONE.get(str(r.get("resolution"))) or r.get(
-            "reason_code")
+        reason = r.get("decision_note") or ACCESS_DONE.get(str(r.get("resolution"))) or (
+            ACCESS_REASON.get(str(r.get("reason_code")), r.get("reason_code")))
         rows.append({
             "id": str(r.get("id") or ""), "server_id": r.get("server_id"), "tool": r.get("tool"),
             "state": ACCESS_WORD.get(status, status), "status": status, "reason": reason,
@@ -5793,7 +5798,8 @@ def build_model(kit, state: dict, gateway: Gateway | None) -> dict:
         if item["name"] not in applied
     ]
     return {
-        "connected": me is not None, "user": (me or {}).get("user"),
+        "connected": me is not None,
+        "user": (me or {}).get("user_email") or ("직원 계정" if (me or {}).get("user") else None),
         "key": "ok" if me is not None else "rejected" if status in (401, 403, 404) else "unknown",
         "mode": mode, "harnesses": kit.harnesses, "server_count": len(state.get("mcp_servers", [])),
         "problems": problems, "servers": servers,
@@ -5990,7 +5996,7 @@ def inspect_text(item: dict, detail: bool = False) -> str:
     """탭 3의 「다음 할 일」 칸."""
     if item.get("phase") == "submitted":
         return "단말 검사 제출함" + (" · 관리자 검토 중" if detail else "")
-    return "단말 검사 필요 · s로 시작"
+    return "단말 검사 필요 · s로 시작"  # 터미널 화면 안(명령 안내는 서버 문구)
 
 
 def inspect_ready(bwrap: str | None = None) -> str | None:
@@ -7486,10 +7492,37 @@ def build_parser() -> Parser:
     return parser
 
 
+def split_add_command(argv: list[str]) -> tuple[list[str], list[str]]:
+    """``mint server add 이름 [옵션…] -- 명령``: 이름 뒤에 옵션이 오면 argparse가 ``--`` 뒤를 실행
+    명령으로 받지 못한다. 첫 ``--`` 뒤를 떼어 두었다가 파싱 뒤 실행 명령으로 붙인다."""
+    if "--" not in argv:
+        return argv, []
+    words: list[str] = []
+    skip = False
+    for arg in argv:  # 전역 옵션 값은 건너뛰고 앞의 두 낱말(명사·동사)만 본다
+        if skip:
+            skip = False
+        elif arg in VALUE_FLAGS:
+            skip = True
+        elif arg == "--" or len(words) == 2:
+            break
+        elif not arg.startswith("-"):
+            words.append(arg)
+    if words != ["server", "add"]:
+        return argv, []
+    cut = argv.index("--")
+    return argv[:cut], argv[cut + 1:]
+
+
 def cli_main(argv: list[str]) -> int:
+    if argv[:1] == ["help"]:  # 「mint help」·「mint help server add」는 --help와 같다
+        argv = [*argv[1:], "--help"]
     argv = canonical(argv)
     Parser.json_errors = "--json" in argv
+    argv, after = split_add_command(argv)
     args, extra = build_parser().parse_known_args(argv)
+    if after:
+        args.command = [*(getattr(args, "command", None) or []), *after]
     if extra:
         report_error(usage_error(help_prog(argv), "unrecognized arguments: " + " ".join(extra)),
                      Parser.json_errors)  # fmt: skip

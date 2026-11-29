@@ -171,7 +171,7 @@ def test_an_approved_call_passes_during_an_outage_and_is_recorded(world, wire):
 
 
 def test_an_unknown_server_stays_blocked_during_an_outage(world):
-    with pytest.raises(agent.Refuse, match="not an approved"):
+    with pytest.raises(agent.Refuse, match="승인된 로컬 서버가 아닙니다"):
         decide(world, down, tool_name="mcp__other__x", mcp_server={"name": "other"})
     assert offline_lines(world) == []
 
@@ -314,7 +314,7 @@ def test_a_refusal_status_still_blocks_and_is_not_an_outage(world):
 
 def test_a_server_that_is_not_approved_is_blocked_without_a_request(world):
     wire = Wire()
-    with pytest.raises(agent.Refuse, match="not an approved"):
+    with pytest.raises(agent.Refuse, match="승인된 로컬 서버가 아닙니다"):
         decide(world, wire, tool_name="mcp__other__x", mcp_server={"name": "other"})
     assert wire.requests == []
 
@@ -427,18 +427,18 @@ def test_the_launcher_starts_the_approved_server_with_a_clean_environment(world)
 
 def test_the_launcher_does_not_start_a_changed_executable_or_script(world):
     world.script.write_bytes(b"script-v2")
-    with pytest.raises(agent.Refuse, match="script differs"):
+    with pytest.raises(agent.Refuse, match="스크립트가 승인된 계약과 다릅니다"):
         launch(world)
     world.script.write_bytes(b"script-v1")
     world.exe.write_bytes(b"binary-v2")
-    with pytest.raises(agent.Refuse, match="executable differs"):
+    with pytest.raises(agent.Refuse, match="실행 파일이 승인된 계약과 다릅니다"):
         launch(world)
 
 
 def test_the_launcher_does_not_start_an_unknown_server_or_a_missing_list(world, tmp_path):
-    with pytest.raises(agent.Refuse, match="not an approved"):
+    with pytest.raises(agent.Refuse, match="승인된 로컬 서버가 아닙니다"):
         agent.run_server("other", world.listing, {}, execve=Exec())
-    with pytest.raises(agent.Refuse, match="cannot be read"):
+    with pytest.raises(agent.Refuse, match="목록을 읽지 못했습니다"):
         agent.run_server("srv-1", str(tmp_path / "none.json"), {}, execve=Exec())
 
 
@@ -467,7 +467,7 @@ def test_a_refused_launch_exits_without_starting_anything(world):
     _, listing = script_server(world, body, approved=b"something else")
     done = run_agent("run", "--contracts", listing, "--server", "srv-1")
     assert done.returncode == agent.REFUSED and not marker.exists()
-    assert done.stdout == "" and "differs" in done.stderr
+    assert done.stdout == "" and "다릅니다" in done.stderr
 
 
 @pytest.mark.skipif(not LINUX, reason="executes a shell script")
@@ -506,7 +506,7 @@ def test_a_call_without_a_server_field_is_matched_to_the_approved_server(world):
     wire = Wire()
     decide(world, wire, mcp_server=None)
     assert [(r[2]["server"], r[2]["tool"]) for r in wire.requests] == [("srv-1", "search")]
-    with pytest.raises(agent.Refuse, match="server other is not an approved local server"):
+    with pytest.raises(agent.Refuse, match="other: 이 PC에 승인된 로컬 서버가 아닙니다"):
         decide(world, wire, mcp_server=None, tool_name="mcp__other__x")
     assert len(wire.requests) == 1
 
@@ -519,7 +519,7 @@ def test_an_unapproved_server_is_named_for_both_claude_and_codex_inputs(world):
         {"tool_name": "mcp__directfs__list_directory", "mcp_server": {"name": "directfs"}},
         {"tool_name": "mcp__direct-fs__list_directory", "mcp_server": None},
     ):
-        with pytest.raises(agent.Refuse, match="is not an approved local server"):
+        with pytest.raises(agent.Refuse, match="승인된 로컬 서버가 아닙니다"):
             decide(world, wire, **override)
     with pytest.raises(agent.Refuse, match="no MCP server"):
         decide(world, wire, mcp_server=None, tool_name="mcp__nothing")
@@ -545,11 +545,11 @@ def test_a_call_to_the_gateway_server_passes_the_hook_and_is_decided_inside_lite
     # 승인된 로컬 서버는 그대로 판정하고, 게이트웨이 접두를 가장한 이름은 통과시키지 않는다.
     decide(world, wire)
     assert [r[2]["server"] for r in wire.requests] == ["srv-1"]
-    with pytest.raises(agent.Refuse, match="litellm_gatewayx is not an approved"):
+    with pytest.raises(agent.Refuse, match="litellm_gatewayx: 이 PC에 승인된 로컬 서버가 아닙니다"):
         decide(world, wire, mcp_server=None, tool_name="mcp__litellm_gatewayx__x")
     doc["gateways"] = []
     open(world.listing, "w").write(json.dumps(doc))
-    with pytest.raises(agent.Refuse, match="litellm_gateway is not an approved"):
+    with pytest.raises(agent.Refuse, match="litellm_gateway: 이 PC에 승인된 로컬 서버가 아닙니다"):
         decide(world, wire, mcp_server=None, tool_name="mcp__litellm_gateway__x")
 
 

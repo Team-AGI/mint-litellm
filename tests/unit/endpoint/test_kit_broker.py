@@ -152,7 +152,7 @@ def test_the_hook_without_a_broker_still_decides_directly(tmp_path, server):
          "--no-keepalive"],
         input=json.dumps(event).encode(), capture_output=True, timeout=10,
     )  # fmt: skip
-    assert done.returncode == 2 and b"blocked by MINT" in done.stderr and srv.requests == 1
+    assert done.returncode == 2 and "MINT 참조".encode() in done.stderr and srv.requests == 1
 
 
 def test_a_refusal_with_a_mint_code_names_the_code_and_nothing_else_leaks_through():
