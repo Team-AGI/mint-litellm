@@ -5132,6 +5132,9 @@ def run_add(
             if path not in access:
                 access[path] = "ro"
                 out(f"파일 접근에 읽기로 더했습니다: {path[:50]}")
+        for path in link_targets(access):  # 읽기 폴더 안 링크가 가리키는 곳(신청서에 드러난다)
+            access.setdefault(path, "ro")
+            out(f"읽기 폴더 안 링크가 가리키는 곳을 읽기로 더했습니다: {path}")
         hosts = list(args.host or []) or (
             [] if args.network == "none" else inferred_hosts(spec["argv"], env_values))
         network = args.network or ("hosts" if hosts else None)
@@ -5148,13 +5151,14 @@ def run_add(
                    else f"{package}=={spec['version']}")
         rows = [
             ("이름", server_id), ("패키지", package),
-            ("명령", " ".join([spec["command"], *spec["argv"]])[:70]),
+            # 제출 전 확인이므로 명령·환경 변수는 자르지 않는다(긴 줄은 터미널이 줄바꿈한다)
+            ("명령", " ".join([spec["command"], *spec["argv"]])),
             ("파일 접근", ", ".join(
                 f"{p} ({'쓰기' if m == 'rw' else '읽기'})" for p, m in access.items()) or "없음"),
             ("네트워크", "자동" if network is None
              else "없음" if network == "none" else ", ".join(hosts)),
-            ("환경 변수", ", ".join([*env_names, *(f"{k}={v}" for k, v in env_values.items())])[:70]
-             or "없음"), ("목적", purpose[:70]),
+            ("환경 변수", ", ".join([*env_names, *(f"{k}={v}" for k, v in env_values.items())])
+             or "없음"), ("목적", purpose),
         ]  # fmt: skip
         if grade != "internal":
             rows.append(("자료 등급", GRADE_TEXT[grade]))
@@ -5920,6 +5924,44 @@ def parse_env(items: list[str]) -> tuple[dict[str, str], list[str]]:
             raise AddError(why)
         values[name] = value
     return values, names
+
+
+LINK_SCAN_LIMIT = 20000  # 읽기 폴더 안을 훑는 항목 수 상한(큰 설치 폴더에서 오래 걸리지 않게)
+
+
+def link_targets(access: dict[str, str]) -> list[str]:
+    """읽기 폴더 안의 링크가 선언·기본 경로 밖을 가리키면 그 대상. 같은 상위 폴더는 하나로 묶는다.
+
+    격리 실행은 선언한 경로만 붙인다. 설치가 설정을 다른 곳에 두면(Debian JDK의 conf →
+    /etc/java-NN-openjdk) 링크가 끊겨 서버가 시작하지 못한다. 쓰기 폴더 안 링크는 서버가 만들 수
+    있으므로 따라가지 않는다.
+    """
+    if os.name != "posix":
+        return []
+    roots = {*INSPECT_SYSTEM, *INSPECT_ETC}
+    for path in access:
+        roots |= {path, os.path.realpath(path)}
+
+    def inside(path: str) -> bool:
+        return any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots)
+
+    found: list[str] = []
+    seen = 0
+    for top in [p for p, mode in access.items() if mode == "ro" and os.path.isdir(p)]:
+        for folder, dirs, files in os.walk(top):
+            for name in dirs + files:
+                seen += 1
+                path = os.path.join(folder, name)
+                if os.path.islink(path):
+                    target = os.path.realpath(path)
+                    if os.path.exists(target) and not inside(target):
+                        found.append(target)
+            if seen > LINK_SCAN_LIMIT:
+                break
+    groups: dict[tuple, list[str]] = {}
+    for target in dict.fromkeys(found):
+        groups.setdefault(tuple(target.split("/")[:3]), []).append(target)
+    return sorted(os.path.commonpath(g) if len(g) > 1 else g[0] for g in groups.values())
 
 
 def env_paths(values: dict[str, str]) -> list[str]:
@@ -7362,8 +7404,12 @@ def status_doc(kit, state: dict) -> dict:
         "rejected" if status in (401, 403, 404) else "unknown")
     intakes = [i for i in (me or {}).get("intakes", []) if isinstance(i, dict)] if ok else []
     pending = sum(1 for i in intakes if i.get("stage") not in PENDING_DONE) if ok else None
+    local = [str(n) for n in state.get("mcp_servers", [])]
+    # 원격 승인 서버는 PC에 받을 것이 없어 상태 파일에 없다. 게이트웨이가 알려 준 것을 더한다.
+    remote = [n for n in dict.fromkeys((me or {}).get("remote_servers") or [])
+              if isinstance(n, str) and n not in local] if ok else []
     return {**state, "gateway": {"url": kit.config.get("decide_url"), "connected": ok},
-            "key": key, "server_count": len(state.get("mcp_servers", [])),
+            "key": key, "server_count": len(local) + len(remote), "remote_servers": remote,
             "pending_requests": pending}  # fmt: skip
 
 
@@ -7377,6 +7423,10 @@ def status_text(kit, state: dict, doc: dict) -> list[str]:
     waiting = "확인하지 못함" if pending is None else f"{pending}건"
     extra = [f"{pad('서버 수', 12)}{doc['server_count']}개", f"{pad('대기 신청', 12)}{waiting}"]
     at = next((i for i, line in enumerate(lines) if line.startswith("승인 서버")), len(lines) - 1)
+    if doc.get("remote_servers") and lines[at].startswith("승인 서버"):
+        names = [str(n) for n in state.get("mcp_servers", [])]
+        names += [f"{n}(원격)" for n in doc["remote_servers"]]
+        lines[at] = f"{pad('승인 서버', 12)}{', '.join(names)}"
     return lines[:at + 1] + extra + lines[at + 1:]
 
 

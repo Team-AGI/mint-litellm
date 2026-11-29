@@ -52,7 +52,8 @@ trap 'rm -rf "$d"' EXIT
 python3 -m base64 -d <<'MINT_KIT' | tar xz -C "$d"
 {payload}
 MINT_KIT
-in=/dev/null; [ -r /dev/tty ] && in=/dev/tty
+# 터미널이 없는 실행(자동 배포·비대화형 SSH)도 설치된다. [ -r ]는 권한만 보므로 실제로 열어 본다
+in=/dev/null; (: </dev/tty) 2>/dev/null && in=/dev/tty
 bash "$d/mint-kit/install.sh" <"$in"
 """
 

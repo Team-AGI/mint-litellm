@@ -118,3 +118,16 @@ def test_a_retired_server_that_still_has_a_contract_reads_as_ended(tmp_path, rep
     row = next(r for r in kit_module.server_rows(model) if r["server_id"] == "srv-1")
     assert row["state"] == "이용 종료" and "mint report" not in row["next"]
     assert not re.search("준비 중|만료", json.dumps(row, ensure_ascii=False))
+
+
+def test_status_names_and_counts_approved_remote_servers(tmp_path, reports, monkeypatch):
+    # 원격 서버만 승인된 직원에게 「승인 서버 없음 · 서버 수 0개」로 보이던 문제
+    kit, state = installed(tmp_path, True)
+    me = {"user": "u", "servers": [], "remote_servers": [REMOTE, REMOTE], "intakes": []}
+    monkeypatch.setattr(kit_module, "gateway_of", lambda kit: Gate(me))
+    doc = kit_module.status_doc(kit, state)
+    local = len(state.get("mcp_servers", []))
+    assert doc["server_count"] == local + 1 and doc["remote_servers"] == [REMOTE]
+    text = "\n".join(kit_module.status_text(kit, state, doc))
+    assert re.search(r"승인 서버\s+.*ms_learn\(원격\)", text)
+    assert re.search(rf"서버 수\s+{local + 1}개", text)

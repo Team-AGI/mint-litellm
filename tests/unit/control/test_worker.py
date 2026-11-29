@@ -277,6 +277,21 @@ def test_priority_is_export_then_sync_then_the_rest_and_ties_go_by_run_after(
     assert [t for _, t in all_handlers] == ["epoch", "rec", "srv", "early", "late"]
 
 
+def test_a_new_request_check_runs_before_rechecks_that_were_queued_first(
+    make_worker, admin, all_handlers
+):
+    # 단말 신청 자동 재시도가 5분마다 몰려도 방금 들어온 신청의 첫 검사가 먼저 돈다
+    put(admin, "intake_run", "old/endpoint", "intake_run:old:4", run_after="2020-01-01T00:00:00Z")
+    put(admin, "intake_run", "win/endpoint", "intake_run:win:winpack",
+        run_after="2020-01-01T00:00:01Z")
+    put(admin, "intake_run", "new/endpoint", "intake_run:new:1", run_after="2020-01-02T00:00:00Z")
+    worker = make_worker()
+    while worker.step():
+        pass
+    assert [t for _, t in all_handlers if t.endswith("/endpoint")] == [
+        "new/endpoint", "old/endpoint", "win/endpoint"]
+
+
 # --- 재시도·실패·경보 --------------------------------------------------------------
 
 

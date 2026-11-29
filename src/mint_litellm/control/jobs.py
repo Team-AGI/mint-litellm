@@ -77,10 +77,13 @@ KINDS: dict[str, JobKind] = {
     "restore_publish": JobKind(),
 }
 
-# 우선순위: export_negative_state > sync_* > 나머지(같으면 run_after 순).
+# 우선순위: export_negative_state > sync_* > 나머지 > 신청 다시 검사(같으면 run_after 순).
+# 신청의 다시 검사(자동 재시도·재검사·Windows 묶음, 키가 「:1」이 아닌 것)는 다른 작업 뒤로 둔다.
+# 실행기는 하나씩 처리하므로, 5분마다 몰리는 재시도가 방금 들어온 첫 검사를 밀어내지 않게 한다.
 PRIORITY_SQL = (
     "CASE WHEN j.kind = 'export_negative_state' THEN 0"
-    " WHEN j.kind LIKE 'sync\\_%%' THEN 1 ELSE 2 END"
+    " WHEN j.kind LIKE 'sync\\_%%' THEN 1"
+    " WHEN j.kind = 'intake_run' AND j.idempotency_key NOT LIKE '%%:1' THEN 3 ELSE 2 END"
 )
 
 

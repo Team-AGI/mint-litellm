@@ -1,0 +1,1 @@
+- mint status가 원격 승인 서버를 「승인 서버」·「서버 수」에 넣고, mint server add 확인 요약이 명령·환경 변수를 자르지 않으며, 읽기 폴더 안 링크가 가리키는 곳(Debian JDK의 /etc/java-NN-openjdk 등)을 읽기로 더해 격리 실행에서 JVM이 시작된다.

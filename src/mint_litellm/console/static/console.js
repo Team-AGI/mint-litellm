@@ -302,7 +302,7 @@ window.addEventListener("resize", function () {
     if (chart) chart.resize();
   });
 });
-// 증빙 종류마다 「해당 없음」 허용 여부가 다르다: 고른 종류가 허용할 때만 칸을 연다
+// 증빙 종류마다 「해당 없음」 허용 여부가 다르다: 고른 종류가 허용할 때만 칸을 보인다
 document.addEventListener("change", function (event) {
   var select = event.target.closest("[data-na-toggle]");
   if (!select || !select.form) return;
@@ -311,6 +311,8 @@ document.addEventListener("change", function (event) {
   var allowed = select.selectedOptions[0] && select.selectedOptions[0].hasAttribute("data-na");
   box.disabled = !allowed;
   if (!allowed) box.checked = false;
+  var row = box.closest("[data-na-row]");
+  if (row) row.hidden = !allowed;
 });
 // 긴 칸: 표 칸·상세 값의 글이 길면 3줄로 접고 눌러서 펼친다(단추·입력·펼침이 든 칸은 그대로 둔다)
 var LONG_TEXT = 40;  // 이보다 짧은 글은 재지 않는다
@@ -361,3 +363,15 @@ document.addEventListener("keydown", function (event) {
 });
 document.addEventListener("DOMContentLoaded", function () { clampLong(); });
 document.addEventListener("htmx:afterSettle", function (event) { clampLong(event.target); });
+
+// 처리 결과 알림(?ok=)은 한 번만 보인다. 보인 뒤 주소에서 지워 새로고침·같은 화면의 다음 작업에서
+// 지난 알림(예: 「계정을 만드는 중입니다」)이 다시 뜨지 않게 한다.
+function dropNotice() {
+  var url = new URL(window.location.href);
+  if (!url.searchParams.has("ok")) return;
+  url.searchParams.delete("ok");
+  window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+}
+document.addEventListener("DOMContentLoaded", dropNotice);
+document.addEventListener("htmx:afterSettle", dropNotice);
+document.addEventListener("htmx:pushedIntoHistory", dropNotice);

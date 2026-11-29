@@ -507,3 +507,20 @@ def test_the_inspection_reports_each_step_and_keeps_the_submitted_mark(tmp_path,
     assert "단말 검사 제출함 · 관리자 검토 중" in text
     open_text = "\n".join(kit_module.render_screen(screen_model(), ui, 80, 24))
     assert "단말 검사 필요 · s로 시작" in open_text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 링크")
+def test_links_in_a_read_folder_add_their_outside_targets_once(tmp_path):
+    # Debian JDK: conf 파일이 /etc/java-NN-openjdk를 가리킨다(대상이 없으면 JVM이 못 뜬다)
+    jdk, etc, work = tmp_path / "jdk", tmp_path / "etc-java", tmp_path / "work"
+    for d in (jdk / "conf" / "security", jdk / "lib", etc / "security", work):
+        d.mkdir(parents=True)
+    (etc / "security" / "java.security").write_text("x")
+    (etc / "net.properties").write_text("x")
+    (jdk / "real").write_text("x")
+    (jdk / "conf" / "security" / "java.security").symlink_to(etc / "security" / "java.security")
+    (jdk / "conf" / "net.properties").symlink_to(etc / "net.properties")
+    (jdk / "lib" / "inside").symlink_to(jdk / "real")  # 선언한 폴더 안: 더하지 않는다
+    (work / "escape").symlink_to(etc / "net.properties")  # 쓰기 폴더: 따라가지 않는다
+    access = {str(jdk): "ro", str(work): "rw"}
+    assert kit_module.link_targets(access) == [str(etc)]

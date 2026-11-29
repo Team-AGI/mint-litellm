@@ -336,6 +336,14 @@ def test_declared_file_access_is_the_allowed_folder_of_a_local_server(
     assert got["path_traversal"] is outside
 
 
+def test_a_tool_returned_project_name_is_not_a_path_outside_declared_folders(tmp_path):
+    # pyghidra-mcp: list_project_binaries가 돌려준 「/base64-9f3133」을 다음 도구 인자로 넘긴다
+    got = sent_patterns(tmp_path, {"binary_name": "/base64-9f3133"}, file_access=("/srv/docs",))
+    assert got["path_traversal"] is False
+    got = sent_patterns(tmp_path, {"binary_name": "/etc/shadow"}, file_access=("/srv/docs",))
+    assert got["path_traversal"] is True
+
+
 def test_declared_windows_folder_matches_either_slash_and_any_case(tmp_path):
     declared = (r"C:\Work\Docs",)
     for text, outside in ((r"C:\Work\Docs\a.txt", False), ("c:/work/docs/a.txt", False),
