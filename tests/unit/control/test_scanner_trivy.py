@@ -129,4 +129,12 @@ def test_guarddog_results_keep_rule_names_and_locations_but_not_code():
 def test_a_missing_guarddog_does_not_break_the_other_scans(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(scan, "GUARDDOG", str(tmp_path / "nowhere"))
     assert scan.malware(tmp_path, {"kind": "git"}) == {
-        "status": "error", "reason": "MALWARE_SCAN_FAILED"}
+        "status": "error", "reason": "MALWARE_SCAN_FAILED", "detail": ""}
+
+
+def test_guarddog_json_after_warning_lines_is_still_read(tmp_path: Path, monkeypatch):
+    fake = tmp_path / "guarddog"
+    fake.write_text("#!/bin/sh\necho 'Network error: 429'\necho '{\"results\": {}}'\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(scan, "GUARDDOG", str(fake))
+    assert scan.malware(tmp_path, {"kind": "git"})["status"] == "ok"

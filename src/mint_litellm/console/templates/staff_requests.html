@@ -67,7 +67,7 @@
   {% if selected.action %}<dt>동작</dt><dd>{{ selected.action | masked }}</dd>{% endif %}
   {% for k, v in (selected.display or {}).items() %}<dt>{{ k | masked(64) }}</dt><dd>{{ v | masked }}</dd>{% endfor %}
   <dt>처리자</dt><dd>{{ selected.decider | masked(64) if selected.decider else '—' }}</dd>
-  {% if selected.view == 'rejected' and selected.decision_reason %}<dt>거부 사유</dt><dd>{{ selected.decision_reason | masked }}</dd>{% endif %}
+  {% if selected.view == 'rejected' and selected.decision_reason %}<dt>거부 사유</dt><dd>{{ L.pick(L.DECISION_REASON, selected.decision_reason) | masked }}</dd>{% endif %}
 </dl>
 {% endcall %}{% endif %}
 {% endif %}

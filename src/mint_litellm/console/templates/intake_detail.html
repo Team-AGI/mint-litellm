@@ -51,7 +51,7 @@
   <dt>증거 만료</dt><dd>{{ expires | when }}</dd>
   <dt>접수 시각</dt><dd>{{ i.created_at | when }}</dd>
   {% if i.decision %}<dt>결정</dt><dd>{{ m.badge(L.DECISION, i.decision) }} · {{ i.decided_by | who }} · {{ i.decided_at | when }}</dd>
-  <dt>결정 사유</dt><dd>{{ i.decision_reason | blank }}</dd>{% endif %}
+  <dt>결정 사유</dt><dd>{{ L.pick(L.DECISION_REASON, i.decision_reason) | blank }}</dd>{% endif %}
 </dl>
 {% elif tab == 'pack' %}{% include "_intake_pack.html" %}
 {% elif tab == 'source' %}{% include "_intake_source.html" %}

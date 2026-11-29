@@ -1010,7 +1010,7 @@ def test_operator_rejection_supersedes_candidates_and_rejects_the_litellm_submis
         world.decide(intake_id, "reject")
     world.decide(intake_id, "reject", reason="사용 목적 불충분")
     row = world.intake(intake_id)
-    assert (row["decision"], row["decision_reason"]) == ("rejected", "operator_rejected")
+    assert (row["decision"], row["decision_reason"]) == ("rejected", "사용 목적 불충분")
     assert world.server("sub-1")["status"] == "rejected"
     assert fetchall(world.conn, "SELECT status FROM mint.tool_contracts") == [
         {"status": "superseded"}

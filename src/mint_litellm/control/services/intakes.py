@@ -1072,7 +1072,7 @@ def decide(
         second_info = _require_separation(ctx, row, second, decision == "except")
         checks = latest_checks(ctx.conn, ctx.instance_id, row["id"])
         if decision == "reject":
-            return _reject(ctx, row)
+            return _reject(ctx, row, reason)
         if decision != "reject" and any(c["reason_code"] == "ALL_KEYS_NOT_CLOSED" for c in checks):
             raise conflict(
                 "승인한 제출 서버의 allow_all_keys를 끄지 못해 진행할 수 없습니다. "
@@ -1104,8 +1104,8 @@ def decide(
         )
 
 
-def _reject(ctx: Context, row: dict) -> dict:
-    updated = _decided(ctx, row, "rejected", "operator_rejected", {"automatic": False})
+def _reject(ctx: Context, row: dict, reason: str) -> dict:
+    updated = _decided(ctx, row, "rejected", reason, {"automatic": False})
     # 접수·검사 중 강제 반려(Root)면 서버는 아직 「접수·검사 중」이다: 그 상태에서도 반려로 닫는다
     _server_to(ctx, row["server_id"], "rejected", ("awaiting_approval", "validating", "pending"))
     _supersede_candidates(ctx, row["server_id"])

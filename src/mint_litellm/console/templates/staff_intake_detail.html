@@ -24,7 +24,7 @@
 {% if retry %}<dt>자동 재시도</dt><dd>마지막 {{ retry.last | when }} · 다음 {{ (retry.next | when) if retry.next else '없음' }} · {{ retry.n }}/{{ retry.limit }}회</dd>{% endif %}
 <dt>접수 시각</dt><dd>{{ i.created_at | when }}</dd>
 <dt>결정</dt><dd>{{ L.pick(L.DECISION, i.decision) if i.decision else '—' }}</dd>
-<dt>결정 사유</dt><dd>{{ decision_reason or '—' }}</dd>
+<dt>결정 사유</dt><dd>{{ L.pick(L.DECISION_REASON, decision_reason) }}</dd>
 <dt>결정 시각</dt><dd>{{ i.decided_at | when if i.decided_at else '—' }}</dd>
 </dl>
 <a class="button" href="/staff/intakes">내 도입 신청</a>

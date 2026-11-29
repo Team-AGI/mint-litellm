@@ -226,6 +226,9 @@ services:
     command: ["python", "/opt/mint/inspect.py"]
     environment:
       INSPECT_WORKDIR: /work
+      # 검사 환경에는 git이 없다. GitPython을 쓰는 서버(mcp-server-git 등)가 가져올 때 멈추지 않고
+      # 도구 목록을 낼 수 있게 한다(도구 호출은 git이 있는 직원 PC에서 한다).
+      GIT_PYTHON_REFRESH: quiet
     user: "65532:65532"
     network_mode: none
     read_only: true
