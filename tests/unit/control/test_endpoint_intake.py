@@ -893,3 +893,29 @@ def test_an_npm_request_is_approved_without_a_pack_and_reaches_the_key_by_its_co
     (row,) = scope(world)
     assert row[0] == "pyg" and row[1] is None
     assert row[3]["npm"]["integrity"] == INTEGRITY and row[3]["executable"] == "npx"
+
+
+def test_the_retry_job_restarts_a_request_left_checking_by_a_failed_run(seeded):
+    # 검사 작업이 재시도 한도를 넘겨 실패하면 신청은 「검사 중」에 남는다(재검사도 받지 않는다).
+    # 5분 재시도 작업이 다음 시도 번호로 작업을 새로 등록해, 원인이 풀리면 이어서 끝나게 한다.
+    from types import SimpleNamespace
+
+    from mint_litellm.control import intake_jobs
+    from mint_litellm.control.context import Context
+
+    world = seeded
+    request_id = submit(world)
+    ctx = Context(world.conn, INSTANCE, Operator(svc.SYSTEM_ACTOR, "admin", None))
+    svc.begin_checking(ctx, str(request_id))
+    (first,) = world.jobs("intake_run")
+    world.conn.execute("UPDATE mint.jobs SET status = 'running', lease_owner = 't',"
+                       " lease_until = now() + interval '1 minute' WHERE id = %s", (first["id"],))
+    world.conn.execute("UPDATE mint.jobs SET status = 'failed', lease_owner = NULL,"
+                       " lease_until = NULL, attempts = max_attempts WHERE id = %s", (first["id"],))
+    job = SimpleNamespace(conn=world.conn, instance_id=INSTANCE, checkpoint=lambda: None)
+    intake_jobs.local_pack_retry(job)
+    intake_jobs.local_pack_retry(job)  # 대기 작업이 있으면 더 만들지 않는다
+    runs = world.jobs("intake_run")
+    assert [r["status"] for r in runs] == ["failed", "pending"]
+    assert runs[1]["target_ref"] == first["target_ref"]
+    assert runs[1]["idempotency_key"] == f"intake_run:{request_id}:2"

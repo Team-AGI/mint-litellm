@@ -19,7 +19,7 @@ from mint_litellm.control import servers as server_domain
 from mint_litellm.control.context import Context, Operator
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import ControlError
-from mint_litellm.control.jobs import JobContext
+from mint_litellm.control.jobs import CURRENT_FAILED_SQL, JobContext
 from mint_litellm.control.litellm_admin import LiteLLMError
 from mint_litellm.control.services import evidence, intakes
 from mint_litellm.control.services import intake_inspections as inspections
@@ -691,14 +691,40 @@ _APPROVED_FAILED = _START_FAILED.format(
     " AND coalesce(c.inputs #>> '{detail,stage}', c.inputs ->> 'stage') = 'start'))")
 
 
+def _restart_failed_runs(job: JobContext, ctx: Context) -> None:
+    """검사 작업이 실패로 끝나면 신청은 「검사 중」에 남고 재검사도 받지 않는다. 원인(볼륨 권한·
+    검사기 장애 등)이 풀린 뒤 이어서 끝나도록 다음 시도 번호로 작업을 새로 등록한다(가용성 우선).
+    실패한 작업 행은 그대로 두고(상태 전이·멱등 키 고정), 새 작업이 성공하면 경보가 닫힌다."""
+    for row in fetchall(
+        job.conn,
+        "SELECT j.target_ref, i.id, (SELECT max(split_part(n.idempotency_key, ':', 3)::int)"
+        " FROM mint.jobs n WHERE n.instance_id = j.instance_id AND n.kind = 'intake_run'"
+        " AND split_part(n.target_ref, '/', 1) = i.id::text"
+        " AND split_part(n.idempotency_key, ':', 3) ~ '^[0-9]+$') AS tried"
+        " FROM mint.jobs j JOIN mint.intakes i ON i.instance_id = j.instance_id"
+        " AND i.id::text = split_part(j.target_ref, '/', 1)"
+        " WHERE j.instance_id = %s AND j.kind = 'intake_run' AND i.status = 'checking'"
+        " AND " + CURRENT_FAILED_SQL,
+        (job.instance_id,),
+    ):
+        job.checkpoint()
+        attempt = max(intakes.next_attempt(job.conn, job.instance_id, row["id"]),
+                      (row["tried"] or 0) + 1)
+        with transact(ctx):
+            enqueue_job(ctx, "intake_run", row["target_ref"],
+                        intake_run_job_key(row["id"], attempt))
+
+
 def local_pack_retry(job: JobContext) -> None:
     """기본 저장소를 넣고, 묶음이 없어 막히거나 서버가 시작되지 못한 단말 신청을 다시 만든다.
 
     승인 전 신청은 다시 검사하고, 승인된 신청은 승인된 명세로 묶음을 다시 만든다(횟수 상한까지).
+    검사 작업이 재시도 한도를 넘겨 실패한 채 「검사 중」에 남은 신청(출처 무관)도 다시 검사한다.
     """
     ctx = _context(job)
     with transact(ctx):
         allowlist_domain.ensure_defaults(ctx)
+    _restart_failed_runs(job, ctx)
     rows = fetchall(
         job.conn,
         "SELECT i.id, (i.status = 'decided') AS approved FROM mint.intakes i"

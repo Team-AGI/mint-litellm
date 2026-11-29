@@ -99,6 +99,23 @@ def test_fetch_queries_the_batch_endpoint_and_reads_each_new_vulnerability_once(
     assert out[KEYS[1]] == {} and out[KEYS[2]]["PYSEC-1"]["exploited"]
 
 
+def test_vulnerability_details_are_fetched_at_the_same_time():
+    # 상세 세 건이 서로를 기다린다: 차례로 받으면 첫 요청이 장벽에서 시간 초과로 깨진다
+    import threading
+
+    barrier = threading.Barrier(3, timeout=5)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/querybatch":
+            return httpx.Response(200, json=BATCH)
+        barrier.wait()
+        return httpx.Response(200, json=DETAILS[request.url.path.rsplit("/", 1)[1]])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        out = vuln.fetch(http, "https://feed.test", KEYS, known={})
+    assert out[KEYS[2]]["PYSEC-1"]["exploited"]
+
+
 def test_known_vulnerabilities_are_not_fetched_again():
     known = {v: vuln.rate(d) for v, d in DETAILS.items()}
     seen = []
