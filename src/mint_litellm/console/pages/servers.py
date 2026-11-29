@@ -873,6 +873,8 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
               for c in checks)
     licenses = code.get("license_findings") or []
     malware, rep = by.get("malware_scan") or {}, by.get("reputation") or {}
+    absent = ("이 검사가 생기기 전에 접수된 신청입니다 · 재검사하면 결과가 생깁니다"
+              if intake.get("source") == "endpoint" else "로컬 서버만 검사합니다")
     net = (pack or {}).get("network")
     net_text = {"none": "차단", "hosts": "허용 호스트만", "any": "제한 없음"}.get(net, "")
     paths = [f"{a['path']} ({'읽기·쓰기' if a.get('mode') == 'rw' else '읽기'})"
@@ -903,11 +905,11 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
                 if malware.get("reason_code") == "MALWARE_SUSPECTED"
                 else Status("통과", "ok") if malware.get("result") == "pass"
                 else Status("판별 불가", "wait"),
-                labels.check_reason(malware) if malware else "로컬 서버만 검사합니다"),
+                labels.check_reason(malware) if malware else absent),
             row("출처 평판", Status("통과", "ok") if rep.get("result") == "pass"
                 else Status("검토 필요", "wait") if rep.get("reason_code") == "REPUTATION_LOW"
                 else Status("판별 불가", "wait"),
-                labels.check_reason(rep) if rep else "로컬 서버만 조회합니다"),
+                labels.check_reason(rep) if rep else absent),
             row("권한·네트워크·격리", Status("넓음", "wait") if net == "any"
                 else Status("최소", "ok") if net else Status("판별 불가", "wait"),
                 f"네트워크 {net_text}" if net_text else "실행 묶음 없음(원격 서버)",

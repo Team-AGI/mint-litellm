@@ -103,6 +103,7 @@ def test_the_source_tab_has_eight_rows_and_the_original_check_table(world):
                   "출처 평판", "권한·네트워크·격리"):
         assert f"<td class=\"nowrap\">{label}</td>" in html
     assert "묶음 파일 1개" in html and "허용 호스트만" in html and "승인 때 좁히기" in html
+    assert "재검사하면 결과가 생깁니다" in html and "로컬 서버만" not in html
     assert "원본 검사 표" in html and "<th>실행 시각</th>" in html
 
 
