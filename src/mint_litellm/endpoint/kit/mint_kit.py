@@ -1634,9 +1634,19 @@ def scan_tool_lists(home: Path) -> list[dict]:
     return items
 
 
-def scan_start_failures(home: Path) -> list[dict]:
-    """실행기가 남긴 시작 실패(서버 이름·짧은 사유). 도구 목록을 받으면 실행기가 지운다."""
+def scan_start_failures(home: Path, programs: Path | None = None) -> list[dict]:
+    """실행기가 남긴 시작 실패(서버 이름·짧은 사유). 도구 목록을 받으면 실행기가 지운다.
+
+    ``programs``를 주면 지금 승인된 로컬 서버(contracts.json)의 기록만 낸다(폐기·이용 종료된
+    서버의 옛 기록은 알려진 문제로 보이지 않는다). 목록을 못 읽으면 모두 낸다."""
     items: list[dict] = []
+    live: set[str] | None = None
+    if programs is not None:
+        try:
+            doc = json.loads((programs / "contracts.json").read_text(encoding="utf-8"))
+            live = {n for n in (doc.get("servers") or {}) if isinstance(n, str)}
+        except (OSError, ValueError, AttributeError):
+            live = None
     try:
         files = sorted((home / STATE_REL / FAILED_DIR).glob("*.json"))
     except OSError:
@@ -1647,7 +1657,7 @@ def scan_start_failures(home: Path) -> list[dict]:
             server, reason = doc["server"], doc["reason"]
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        if isinstance(server, str) and isinstance(reason, str):
+        if isinstance(server, str) and isinstance(reason, str) and (live is None or server in live):
             items.append({"server": server, "reason": reason[:80]})
     return items
 
@@ -3346,7 +3356,7 @@ class Kit:
             found = {
                 "local_mcp": scan["local_mcp"],
                 "tool_lists": scan_tool_lists(self.home),
-                "start_failures": scan_start_failures(self.home),
+                "start_failures": scan_start_failures(self.home, self.programs),
                 "ai_clients": clients,
                 "plaintext_keys": scan["plaintext_keys"],
                 "scan_errors": scan["scan_errors"],
@@ -5868,6 +5878,11 @@ PACK_ENTRY = re.compile(
     r"^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*):([A-Za-z_][A-Za-z0-9_]*)$"
 )
 NO_INSPECT_TEXT = "이 단말에서는 검사할 수 없습니다"
+# 격리 검사(bubblewrap)는 Linux에서만 된다. 막다른 길이 되지 않게 다음 행동을 함께 보인다.
+NO_INSPECT_TEXT_OTHER = (
+    "이 PC(Windows·macOS)에서는 도구 목록 검사를 할 수 없습니다(Linux에서만 됩니다). "
+    "Linux PC에서 mint request inspect를 실행하거나, 관리자에게 검사 결과를 보고 "
+    "승인해 달라고 요청하십시오")
 # 로더·인터프리터를 바꾸는 변수는 신청 환경 변수로 받지 않는다.
 ENV_DENIED = re.compile(
     r"^(LD_|DYLD_|PYTHON|NODE_|PERL|RUBY|MALLOC_|PATH$|HOME$|TMPDIR$|SHELL$|IFS$|ENV$|BASH_ENV$|"
@@ -6264,7 +6279,7 @@ def run_inspect(
         out("검사 제출함")
         return 0
     if not sys.platform.startswith("linux"):
-        out(NO_INSPECT_TEXT)
+        out(NO_INSPECT_TEXT_OTHER)
         return 1
     ident = item["id"]
     progress = progress or (lambda text: None)
@@ -6700,7 +6715,8 @@ def _status_lines(kit, state: dict) -> list[str]:
         out.append(f"{pad('AI 도구', 12)}{row['client']}: "
                    f"{CLIENT_CONNECTION.get(conn, conn)} / {CLIENT_COVERAGE.get(cover, cover)}")
     problems = list(model["problems"])
-    problems += [f"{i['server']} 시작 실패: {i['reason']}" for i in scan_start_failures(kit.home)]
+    problems += [f"{i['server']} 시작 실패: {i['reason']}"
+                 for i in scan_start_failures(kit.home, kit.programs)]
     out.append(f"{pad('알려진 문제', 12)}{'없음' if not problems else f'{len(problems)}건'}")
     out += [f"  - {p}" for p in problems]
     out.append(f"{pad('다음 할 일', 12)}{next_step(model)}")
@@ -7947,6 +7963,12 @@ def run_main(argv: list[str]) -> int:
     if index is not None and argv[index] == "doctor":  # doctor는 설치기 check의 새 이름
         argv = [*argv[:index], "check", *argv[index + 1:]]
     word = first_word(argv)
+    if word == "help":  # 「mint help」 = --help, 「mint help server add」 = 그 명령의 --help
+        rest = [a for a in argv if a != "help"]
+        if not rest:
+            print(HELP_TEXT, end="")
+            return 0
+        return cli_main([*rest, "--help"])
     if word in CLI_COMMANDS:
         return cli_main(argv)
     if word is None and any(a in ("-h", "--help") for a in argv):

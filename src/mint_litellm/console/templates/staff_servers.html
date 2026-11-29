@@ -51,7 +51,7 @@
 {% for r in catalog %}<article class="catalog-card">
 <h2><a href="/staff?open={{ r.ref | urlencode }}">{{ r.server_name }}</a></h2>
 <div class="muted">{{ r.org_name }}</div>
-<div>{% if r.phase == 'stopped' %}<span class="badge off">사용 그만둠</span>{% elif r.phase == 'failed' %}<span class="badge error">시작 실패</span>{% elif r.phase == 'preparing' %}<span class="badge wait">준비 중</span>{% else %}<span class="badge ok">사용 가능</span>{% endif %} {% if r.phase not in ('stopped', 'failed', 'preparing') %}{{ m.badge(L.CONSENT_STATE, r.state) }}{% endif %}</div>
+<div>{% if r.phase == 'stopped' %}<span class="badge off">사용 그만둠</span>{% elif r.needs_auth %}<span class="badge wait">인증 필요</span>{% elif r.phase == 'failed' %}<span class="badge error">시작 실패</span>{% elif r.phase == 'preparing' %}<span class="badge wait">준비 중</span>{% else %}<span class="badge ok">사용 가능</span>{% endif %} {% if r.phase not in ('stopped', 'failed', 'preparing') and not r.needs_auth %}{{ m.badge(L.CONSENT_STATE, r.state) }}{% endif %}</div>
 <div class="muted">{% if r.phase == 'ready' %}{{ ('도구 발견 ' ~ (r.seen | when)) if r.seen else '게이트웨이로 연결됩니다' }}{% else %}{{ r.phase_note }}{% endif %}</div>
 <dl class="detail"><dt>도구</dt><dd>{{ '모든 도구' if '*' in r.tools else ((r.tools | join) or '—') }}</dd><dt>승인 만료</dt><dd>{{ r.valid_until | when if r.valid_until and r.valid_until.year < 2900 else '기한 없음' }}</dd></dl>
 <div class="actions"><a class="button" href="/staff?open={{ r.ref | urlencode }}">{{ '동의 확인' if r.state == 'none' and not r.stopped and not r.preparing else 'MCP 서버 보기' }}</a>
@@ -111,7 +111,8 @@
 </tr>{% endfor %}
 </tbody></table>
 {% endif %}
-{% if selected.state == 'free' and not selected.stopped and not selected.needs_auth %}<p class="muted">이 서버는 동의 없이 쓸 수 있습니다.</p>
+{% if selected.needs_auth %}<p class="muted">관리자가 이 서버의 인증을 설정하면 쓸 수 있습니다.</p>
+{% elif selected.state == 'free' and not selected.stopped %}<p class="muted">이 서버는 동의 없이 쓸 수 있습니다.</p>
 {% elif selected.can_consent and not selected.stopped %}
 <h3>동의 등록</h3>
 <form method="post" action="/staff/consents" class="form">

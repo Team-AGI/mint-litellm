@@ -313,22 +313,35 @@ document.addEventListener("change", function (event) {
   if (!allowed) box.checked = false;
 });
 // 긴 칸: 표 칸·상세 값의 글이 길면 3줄로 접고 눌러서 펼친다(단추·입력·펼침이 든 칸은 그대로 둔다)
-var LONG_TEXT = 160;
+var LONG_TEXT = 40;  // 이보다 짧은 글은 재지 않는다
 function clampLong(root) {
+  // 1단계: 후보 칸을 모두 감싸 접는다(쓰기만). 2단계: 실제로 넘치지 않는 칸은 되돌린다(읽기 묶음).
+  var made = [];
   (root || document).querySelectorAll("td:not([data-long-seen]), dl.detail dd:not([data-long-seen]), [data-clamp]:not([data-long-seen])").forEach(function (cell) {
     cell.setAttribute("data-long-seen", "");
     // 단추·펼침이 든 칸은 칸 대신 그 안의 글(data-clamp)만 접는다
     if (!cell.hasAttribute("data-clamp") && cell.querySelector("button, a, input, select, textarea, details, form, pre, table, .badge, [data-clamp]")) return;
-    if ((cell.textContent || "").trim().length <= LONG_TEXT) return;
+    if ((cell.textContent || "").trim().length < LONG_TEXT) return;
     var box = document.createElement("div");
     box.className = "clamp";
     while (cell.firstChild) box.appendChild(cell.firstChild);
     cell.appendChild(box);
-    if (cell.closest("table.clickable")) { cell.classList.add("long-static"); return; }  // 행을 누르면 상세로 간다
-    cell.classList.add("long");
-    cell.setAttribute("tabindex", "0");
-    cell.setAttribute("aria-expanded", "false");
-    cell.title = "눌러서 전체 보기";
+    var mark = cell.closest("table.clickable") ? "long-static" : "long";  // 행을 누르면 상세로 간다
+    cell.classList.add(mark);
+    made.push([cell, box, mark]);
+  });
+  // 좁은 칸에서는 짧은 글도 여러 줄이 된다: 글자 수가 아니라 실제로 3줄을 넘칠 때만 접어 둔다
+  var fits = made.filter(function (m) { return m[1].scrollHeight <= m[1].clientHeight + 2; });
+  fits.forEach(function (m) {
+    m[0].classList.remove(m[2]);
+    while (m[1].firstChild) m[0].insertBefore(m[1].firstChild, m[1]);
+    m[1].remove();
+  });
+  made.forEach(function (m) {
+    if (m[2] !== "long" || !m[1].isConnected) return;
+    m[0].setAttribute("tabindex", "0");
+    m[0].setAttribute("aria-expanded", "false");
+    m[0].title = "눌러서 전체 보기";
   });
 }
 function toggleLong(cell) {

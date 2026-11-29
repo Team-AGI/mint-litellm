@@ -227,6 +227,13 @@ def server_page(
         "propagation": request.query_params.get("ok", "") in PROPAGATING
         or row["status"] in ("suspended", "terminating"),
         "root_target": {"kind": "server", "id": server_id, "status": row["status"]},
+        "registered_by_name": _person(actor, row.get("registered_by")),
+        # 인증 없이 등록됐는데 마지막 연결 검사가 「자격 필요」였다(직원이 쓸 수 없다)
+        "needs_auth": row.get("auth_type") == "none" and (fetchone(
+            actor.conn, "SELECT c.reason_code FROM mint.intake_checks c JOIN mint.intakes i"
+            " ON i.instance_id = c.instance_id AND i.id = c.intake_id WHERE i.instance_id = %s"
+            " AND i.server_id = %s AND c.\"check\" = 'connection' ORDER BY c.ran_at DESC LIMIT 1",
+            (actor.instance, server_id)) or {}).get("reason_code") == "CREDENTIALS_REQUIRED",
         # 승인 전 서버의 결정은 신청 상세에서 한다: 가장 최근 신청으로 안내한다
         "latest_intake": fetchone(
             actor.conn, "SELECT id FROM mint.intakes WHERE instance_id = %s AND server_id = %s"
