@@ -1941,7 +1941,9 @@ WIN_NODE_REALPATH = (
     "const m=fs.realpath.native;fs.realpath.native=(a,...x)=>{const c=x.pop();"
     "m(a,...x,(e,v)=>{if(b(e)){try{return c(null,s(a,x[0]))}catch(f){return c(f)}}c(e,v)})}"
 )
-WIN_NODE_IMPORT_FLOOR = 20  # NODE_OPTIONS의 --import가 되는 주 판본(18.18·20.6 이상)
+# NODE_OPTIONS의 --import는 20.6부터다. 주 판본만 알아 20.0~20.5에서 서버가 시작되지 않을 수
+# 있으므로 21부터 넣는다(20에서는 전처럼 EPERM이 남는다).
+WIN_NODE_IMPORT_FLOOR = 21
 
 
 def win_node_options(

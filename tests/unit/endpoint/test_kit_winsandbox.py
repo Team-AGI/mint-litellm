@@ -652,4 +652,5 @@ def test_other_servers_and_old_or_unknown_node_get_no_node_options():
     npm = {**WIN, "npm": {"package": "x"}}
     assert agent.win_node_options(WIN, 24) is None
     assert agent.win_node_options(npm, 18) is None
+    assert agent.win_node_options(npm, 20) is None  # 20.0~20.5에는 --import가 없다
     assert agent.win_node_options(npm, None) is None
