@@ -682,7 +682,7 @@ def test_a_deployment_drift_alert_also_has_its_opening_event(contract_db):
     ]
 
 
-def seed_peer(conn, url, tool_value):
+def seed_peer(conn, url, tool_value, **columns):
     """같은 서버 식별자를 계약 관리하는 두 번째 인스턴스와 그 승인 계약."""
     conn.execute("INSERT INTO mint.orgs(instance_id,org_id,name) VALUES ('j','o','org')")
     conn.execute(
@@ -697,9 +697,11 @@ def seed_peer(conn, url, tool_value):
     did = new_uuid7()
     conn.execute(
         "INSERT INTO mint.deployment_contracts(id,instance_id,server_id,canonical_text,"
-        "sha256,url,url_sha256,transport,auth_type)"
-        " VALUES (%s,'j','s',%s,%s,%s,%s,'http','none')",
-        (did, canonical_text(deployment), sha256(deployment), url, url_sha256(url)),
+        "sha256,url,url_sha256,transport,auth_type,issuer,oauth_scopes)"
+        " VALUES (%s,'j','s',%s,%s,%s,%s,%s,%s,%s,%s)",
+        (did, canonical_text(deployment), sha256(deployment), url, url_sha256(url),
+         columns.get("transport", "http"), columns.get("auth_type", "none"),
+         columns.get("issuer"), columns.get("oauth_scopes", [])),
     )
     conn.execute("UPDATE mint.deployment_contracts SET status='approved' WHERE id=%s", (did,))
     tid = new_uuid7()
@@ -732,7 +734,7 @@ def test_a_differing_peer_raises_one_alert_and_one_event_until_it_changes(contra
     assert compare_instances(ctx) == 1
     (alert,) = instance_alerts(conn)
     assert alert["subject"]["instances"] == ["i", "j"]
-    assert sorted(alert["subject"]["items"]) == ["deployment", "tool:server/read"]
+    assert sorted(alert["subject"]["items"]) == ["deployment", "setting:url", "tool:server/read"]
     assert len(events(conn, "deployment_drift_detected")) == 1
     # 같은 차이를 다시 보아도 경보 횟수만 오르고 사건은 늘지 않는다
     assert compare_instances(ctx) == 1
@@ -785,6 +787,40 @@ def test_differing_security_settings_count_as_a_mismatch(contract_db):
     conn.execute("UPDATE mint.settings SET mode='enforce' WHERE instance_id='j'")
     assert compare_instances(ctx) == 0
     assert not blocked(conn)
+
+
+@pytest.mark.parametrize(("column", "value", "item"), [
+    ("auth_type", "bearer", "setting:auth_type"),
+    ("transport", "sse", "setting:transport"),
+    ("issuer", "https://idp.test", "setting:oauth_issuer"),
+    ("oauth_scopes", ["read"], "setting:oauth_scopes"),
+])
+def test_a_changed_security_column_alone_is_a_mismatch(contract_db, column, value, item):
+    """계약 해시는 같고 보안 설정 열만 다른 피어도 어긋남이다."""
+    conn, ctx, _ = contract_db
+    seed_peer(conn, "https://mcp.test/api", TOOL, **{column: value})
+    assert compare_instances(ctx) == 1
+    (alert,) = instance_alerts(conn)
+    assert alert["subject"]["items"] == [item]
+    assert blocked(conn)
+
+
+def test_the_same_security_columns_match_whatever_the_scope_order(contract_db):
+    conn, ctx, _ = contract_db
+    seed_peer(conn, "https://mcp.test/api", TOOL, oauth_scopes=["b", "a"])
+    conn.execute("UPDATE mint.deployment_contracts SET status='superseded'"
+                 " WHERE instance_id='i'")
+    deployment = {"url": "https://mcp.test/api", "transport": "http", "auth_type": "none"}
+    did = new_uuid7()
+    conn.execute(
+        "INSERT INTO mint.deployment_contracts(id,instance_id,server_id,canonical_text,"
+        "sha256,url,url_sha256,transport,auth_type,oauth_scopes)"
+        " VALUES (%s,'i','s',%s,%s,%s,%s,'http','none',ARRAY['a','b'])",
+        (did, canonical_text(deployment), sha256(deployment), deployment["url"],
+         url_sha256(deployment["url"])),
+    )
+    conn.execute("UPDATE mint.deployment_contracts SET status='approved' WHERE id=%s", (did,))
+    assert compare_instances(ctx) == 0
 
 
 def test_an_admin_exception_releases_the_block_but_keeps_the_alert(contract_db):

@@ -255,4 +255,5 @@ class ExecContract(BaseModel):
             transport="stdio",
             auth_type="none",
             candidates_with_same_name=1,
+            file_access=tuple(item.path for item in self.file_access),
         )

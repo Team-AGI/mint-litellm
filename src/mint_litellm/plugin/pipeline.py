@@ -728,6 +728,15 @@ def _argument_patterns(
         else:
             hosts.add(_host_of(entry))
     raw_paths = _condition_list(conditions, "allowed_paths")
+    # 승인에 허용 경로가 없고 제한 없음도 고르지 않았으면 로컬 서버가 계약에 선언한 폴더만 허용한다.
+    declared = (
+        approved
+        and bool(resolved.file_access)
+        and "allowed_paths" not in conditions
+        and conditions.get("allowed_paths_unrestricted") is not True
+    )
+    if declared:
+        raw_paths = list(resolved.file_access)
     paths = [posixpath.normpath(p.replace("\\", "/")) for p in raw_paths]
     started = timing.now()
     try:
@@ -738,7 +747,8 @@ def _argument_patterns(
             https_unrestricted=approved and "allowed_hosts" not in conditions,
             allowed_paths=paths,
             paths_unrestricted=(
-                "allowed_paths" not in conditions
+                not declared
+                and "allowed_paths" not in conditions
                 and (approved or conditions.get("allowed_paths_unrestricted") is True)
             ),
             secret_markers=secret_markers,

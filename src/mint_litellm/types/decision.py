@@ -436,6 +436,9 @@ class ResolvedServer(BaseModel):
     audiences: tuple[str, ...] = Field(default=(), exclude=True, repr=False)
     # 서버 정의에 관리자가 설정한 OAuth 범위. 승인된 범위와 비교하는 데만 쓴다.
     oauth_scopes: tuple[str, ...] = ()
+    # 로컬 실행 서버의 실행 계약이 선언한 파일 접근 경로. 계약 해시가 승인본과 같을 때만 믿는
+    # 값이며 승인 조건에 허용 경로가 없을 때 허용 폴더로 쓴다. 판정에만 쓰고 싣지 않는다.
+    file_access: tuple[str, ...] = Field(default=(), exclude=True, repr=False)
     # 서버 URL의 호스트. 이름 조회 결과 재확인에만 쓰며 사건에는 남기지 않는다.
     host: str | None = Field(default=None, exclude=True)
 

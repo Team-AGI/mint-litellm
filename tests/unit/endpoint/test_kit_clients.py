@@ -207,6 +207,13 @@ def test_an_allowed_call_is_sent_and_its_result_is_reported():
     assert back == b'{"jsonrpc":"2.0","id":1,"result":{"content":[]}}\n'
 
 
+def test_the_reported_result_carries_the_number_of_content_blocks():
+    reply = (b'{"jsonrpc":"2.0","id":1,"result":{"content":'
+             b'[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}\n')
+    _, _, outcomes = mediate([call(1)], lambda tool, arguments: "ref-1", reply)
+    assert outcomes[0][1] == "success" and outcomes[0][3] == 2
+
+
 def test_a_denied_call_never_reaches_the_server_and_the_session_gets_a_tool_error():
     def judge(tool, arguments):
         raise agent.Refuse("관리자가 막은 도구입니다.")

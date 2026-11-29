@@ -130,6 +130,13 @@ def test_public_or_non_address_is_not_private(text):
         (r"C:\srv\docs\a.txt", ["/srv/docs"], True),
         ("https://x.test/a/b", ["/srv/docs"], False),
         ("relative/path", ["/srv/docs"], False),
+        ("report", ["/srv/docs"], False),
+        ("https://x.test/a/b?c=/etc/passwd", ["/srv/docs"], False),
+        (r"C:\Users\a\docs\x.txt", ["C:/Users/a/docs"], False),
+        ("c:/users/A/DOCS/x.txt", ["C:/Users/a/docs"], False),
+        (r"C:\Users\a\docs2\x.txt", ["C:/Users/a/docs"], True),
+        (r"D:\Users\a\docs\x.txt", ["C:/Users/a/docs"], True),
+        (r"C:\Users\a\docs\..\x.txt", ["C:/Users/a/docs"], True),
     ],
 )
 def test_path_traversal(text, allowed, traversal):

@@ -174,6 +174,14 @@ def _is_absolute(text: str) -> bool:
     return text[:1] in ("/", "\\") or (len(text) > 2 and text[1] == ":" and text[2] in ("/", "\\"))
 
 
+_DRIVE_PATH = re.compile(r"^[A-Za-z]:/")
+
+
+def _fold(path: str) -> str:
+    """Windows 드라이브 경로는 대소문자를 구별하지 않으므로 비교용으로 소문자로 바꾼다."""
+    return path.lower() if _DRIVE_PATH.match(path) else path
+
+
 def _traversal(text: str, allowed_paths: Collection[str], unrestricted: bool) -> bool:
     for variant in (text,):
         flat = variant.replace("\\", "/")
@@ -181,8 +189,11 @@ def _traversal(text: str, allowed_paths: Collection[str], unrestricted: bool) ->
             return True
         # 제한된 경우 절대 경로는 지정된 폴더 안이어야 한다.
         if not unrestricted and _is_absolute(variant) and "://" not in variant:
-            path = posixpath.normpath(flat)
-            if not any(path == a or path.startswith(a.rstrip("/") + "/") for a in allowed_paths):
+            path = _fold(posixpath.normpath(flat))
+            if not any(
+                path == _fold(a) or path.startswith(_fold(a).rstrip("/") + "/")
+                for a in allowed_paths
+            ):
                 return True
     return False
 

@@ -349,6 +349,26 @@ def test_the_result_hook_sends_the_reference_back_and_forgets_it(world):
     assert report(world, Wire()) is False  # 두 번 보고하지 않는다.
 
 
+def test_the_result_hook_sends_the_number_of_content_blocks_when_it_knows_it(world):
+    blocks = [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}, {"type": "text"}]
+    for response in (blocks, {"content": blocks}):
+        decide(world, Wire())
+        wire = Wire({"recorded": True})
+        assert report(world, wire, tool_response=response) is True
+        assert wire.requests[0][2]["items"] == 3
+    decide(world, Wire())
+    wire = Wire({"recorded": True})
+    assert report(world, wire, failed=True) is True
+    assert "items" not in wire.requests[0][2]
+
+
+def test_result_items_is_unknown_for_shapes_it_does_not_recognise():
+    assert agent.result_items([]) == 0
+    assert agent.result_items({"content": []}) == 0
+    for response in ("text", {"content": "text"}, {"other": [1]}, None, 5):
+        assert agent.result_items(response) is None
+
+
 @pytest.mark.parametrize(
     ("extra", "outcome"), [({}, "error"), ({"is_interrupt": True}, "unknown")]
 )
