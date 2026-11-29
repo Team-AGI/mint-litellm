@@ -16,8 +16,9 @@ RUN pip install --no-cache-dir "semgrep==1.172.0" \
 RUN python -m venv /opt/guarddog && /opt/guarddog/bin/pip install --no-cache-dir "guarddog==3.2.0" \
     && /opt/guarddog/bin/guarddog --help >/dev/null
 # 작업 실행기와 같은 사용자(65532)라야 공유 볼륨의 요청 폴더에 결과를 쓸 수 있다.
-# 취약점 DB 캐시 볼륨(scancache)도 같은 사용자가 쓴다.
-RUN mkdir -p /scan /packs /trivy-cache && chown 65532:65532 /scan /trivy-cache
+# 취약점 DB 캐시 볼륨(scancache)도 같은 사용자가 쓴다. /packs는 읽기만 하지만, 빈 볼륨을 붙이면
+# Docker가 이 폴더의 소유자를 볼륨에 옮기므로 root로 두면 작업 실행기가 묶음을 쓰지 못한다.
+RUN mkdir -p /scan /packs /trivy-cache && chown 65532:65532 /scan /packs /trivy-cache
 COPY scan.py /opt/mint/scan.py
 COPY semgrep-mcp.yml gitleaks.toml /opt/mint/rules/
 ENV HOME=/tmp XDG_CACHE_HOME=/tmp GUARDDOG_TOP_PACKAGES_CACHE_LOCATION=/tmp/guarddog-cache
