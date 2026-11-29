@@ -136,6 +136,11 @@ def retry_state(conn: Any, instance_id: str, intake: dict) -> dict | None:
     approved = intake["status"] == "decided"
     if approved and intake["decision"] not in ("approved", "exception"):
         return None
+    if approved and fetchone(  # PC에서 도구를 받거나 응답했으면 재시도 대상이 아니다
+            conn, "SELECT 1 AS x FROM mint.delivery_receipts WHERE instance_id = %s"
+            " AND intake_id = %s AND stage IN ('discovered', 'first_response')",
+            (instance_id, intake["id"])):
+        return None
     stuck = any(
         c["result"] == "indeterminate" and (
             start_failed(c) if approved and c["check"] == "inspection"

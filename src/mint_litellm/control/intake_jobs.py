@@ -686,9 +686,17 @@ _START_FAILED = (
 )
 _UNAPPROVED_FAILED = _START_FAILED.format(
     reason="c.reason_code NOT IN ('ENDPOINT_INSPECTED', 'INSPECT_ON_FIRST_RUN')")
+# 승인된 신청은 PC가 서버를 띄워 도구를 받거나 응답한 적이 없을 때만 묶음을 다시 만든다.
+# 검사기에서만 못 뜨는 서버(Ghidra·IDA처럼 PC 설치물이 필요한 서버)는 PC에서 잘 돌아도 재시도가
+# 이어졌다.
+_PC_RUNS = (
+    "EXISTS (SELECT 1 FROM mint.delivery_receipts r WHERE r.instance_id = i.instance_id"
+    " AND r.intake_id = i.id AND r.stage IN ('discovered', 'first_response'))"
+)
 _APPROVED_FAILED = _START_FAILED.format(
     reason="(c.reason_code = ANY(%s) OR (c.reason_code = 'INSPECTION_FAILED'"
-    " AND coalesce(c.inputs #>> '{detail,stage}', c.inputs ->> 'stage') = 'start'))")
+    " AND coalesce(c.inputs #>> '{detail,stage}', c.inputs ->> 'stage') = 'start'))"
+) + " AND NOT " + _PC_RUNS
 
 
 def _restart_failed_runs(job: JobContext, ctx: Context) -> None:
