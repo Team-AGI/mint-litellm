@@ -10,7 +10,7 @@ from typing import Any
 
 from mint_litellm.control import alerts, exec_drift, packages
 from mint_litellm.control.context import Context
-from mint_litellm.control.db.connection import fetchone
+from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import ControlError, not_found
 from mint_litellm.control.litellm_admin import LiteLLMAdmin
 from mint_litellm.types.decision import normalize_auth_type, url_sha256
@@ -264,3 +264,13 @@ def terminate(ctx: Context, server_id: str, reason: str = "") -> None:
     _transition(
         ctx, server_id, status["status"], "terminating", EventKind.SERVER_TERMINATING, reason
     )
+    # 폐기하는 서버의 승인은 더 쓸 수 없다: 남겨 두면 「유효 승인」으로 보이고 키 권한에도 남는다
+    from mint_litellm.control import approvals as approval_domain  # 순환 가져오기를 피한다
+
+    for row in fetchall(
+        ctx.conn,
+        "SELECT id FROM mint.approvals WHERE instance_id = %s AND server_id = %s"
+        " AND status = 'active' ORDER BY id",
+        (ctx.instance_id, server_id),
+    ):
+        approval_domain.revoke(ctx, str(row["id"]), "서버 폐기", False)
