@@ -12,7 +12,7 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
-from mint_litellm.control import alerts, inspection, packs, source_scan
+from mint_litellm.control import alerts, inspection, packs, reputation, source_scan
 from mint_litellm.control import allowlists as allowlist_domain
 from mint_litellm.control import intake_checks as checks
 from mint_litellm.control import servers as server_domain
@@ -401,6 +401,8 @@ def _run_local_checks(job: JobContext, ctx: Context, row: dict, attempt: int) ->
     pending: list[tuple[str, Any]] = []
     npm = bool(spec and spec.get("index") == "npm")
     inventory: dict | None = None
+    scanned: dict | None = None  # 코드 검사 결과(악성 코드 검사가 같은 검사 결과를 쓴다)
+    malicious: list[dict] = []
 
     def flush() -> None:
         bound = intakes.contract_binding(job.conn, job.instance_id, server_id)
@@ -417,7 +419,9 @@ def _run_local_checks(job: JobContext, ctx: Context, row: dict, attempt: int) ->
                 pack = (contract["pack_sha256"], contract["pack_manifest"])
             if name == "inspection" and done["result"] == "pass":
                 defs = _stored_definitions(job, server_id)
-            if done["result"] == "fail":
+            if name == "dependency_vulns" and isinstance(done.get("inputs"), dict):
+                malicious = done["inputs"].get("malicious") or []
+            if done["result"] == "fail" and name not in checks.SUPPLY_CHECKS:
                 return
             continue
         if name == "exec_shape":
@@ -458,21 +462,26 @@ def _run_local_checks(job: JobContext, ctx: Context, row: dict, attempt: int) ->
             if npm:
                 inventory = source_scan.npm_inventory(spec)
             out = source_scan.sbom_outcome(pack and pack[1], inventory)
-        elif name == "code_scan":
+        elif name in ("code_scan", "malware_scan"):
             request = source_scan.scan_request(spec, pack)
-            out = source_scan.code_outcome(
-                source_scan.request_scan(request, wait=job.checkpoint) if request else None)
+            if scanned is None and request:
+                scanned = source_scan.request_scan(request, wait=job.checkpoint)
+            out = (source_scan.code_outcome(scanned) if name == "code_scan"
+                   else source_scan.malware_outcome(scanned, malicious))
         elif name == "dependency_vulns":
             feed = getattr(job.settings, "vuln_feed_url", None) or "https://api.osv.dev"
             if npm and inventory is None:
                 inventory = source_scan.npm_inventory(spec)
             out = source_scan.dependency_outcome(pack and pack[1], feed, npm=inventory)
+            malicious = out.inputs.get("malicious") or []
+        elif name == "reputation":
+            out = reputation.outcome(spec, getattr(job.settings, "deps_graph_url", None))
         else:
             out = checks.termination_readiness(row["readiness"])
         pending.append((name, out))
         if name == "inspection" or out.result == "fail":
             flush()  # 후보 계약이 정해진 뒤에야 증거를 계약에 결속할 수 있다
-        if out.result == "fail":
+        if out.result == "fail" and name not in checks.SUPPLY_CHECKS:
             return
     flush()
 

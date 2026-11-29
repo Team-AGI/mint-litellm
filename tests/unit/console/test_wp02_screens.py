@@ -109,7 +109,7 @@ def test_the_source_view_says_checking_before_any_check_ran():
     from mint_litellm.console.pages.servers import source_view
 
     view = source_view({}, [], None, None, False)
-    assert view["waiting"] and len(view["rows"]) == 6
+    assert view["waiting"] and len(view["rows"]) == 8
     assert {r["status"].text for r in view["rows"]} == {"검사 중"}
 
 

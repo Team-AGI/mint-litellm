@@ -217,3 +217,32 @@ def test_an_npm_source_is_scanned_from_its_commit_or_else_its_tarball():
     with_git = {**NPM_SPEC, "git": "https://github.com/o/srv", "commit": "c" * 40}
     assert source_scan.scan_request(with_git, None) == {
         "kind": "git", "repo": "https://github.com/o/srv", "commit": "c" * 40}
+
+
+def test_a_package_in_the_openssf_malicious_db_fails_the_malware_check():
+    feed = _feed({"requests": [{"id": "MAL-2025-1", "database_specific": {}}]})
+    sca = source_scan.dependency_outcome(MANIFEST, "https://osv.test", feed)
+    assert sca.inputs["malicious"] == [{"id": "MAL-2025-1", "package": "requests",
+                                        "version": "2.19.0"}]
+    ok = {"status": "ok", "malware": {"status": "ok", "rules": 60, "findings": [],
+                                      "capabilities": ["network-outbound"]}}
+    out = source_scan.malware_outcome(ok, sca.inputs["malicious"])
+    assert out.result == "fail" and out.reason == "MALICIOUS_PACKAGE"
+    assert out.inputs["capabilities"] == ["network-outbound"]
+
+
+def test_guarddog_hits_need_review_and_a_missing_scan_never_passes():
+    hit = {"status": "ok", "malware": {"status": "ok", "rules": 60, "capabilities": [],
+                                       "findings": [{"rule": "threat-network-reverse-shell",
+                                                     "files": ["pkg/x.py:3"]}]}}
+    out = source_scan.malware_outcome(hit, [])
+    assert out.result == "indeterminate" and out.reason == "MALWARE_SUSPECTED"
+    clean = {"status": "ok", "malware": {"status": "ok", "rules": 60, "findings": [
+        {"rule": "threat-filesystem-read", "files": ["t/a.test.js:1"], "test_only": True}],
+        "capabilities": ["filesystem-read"]}}
+    assert source_scan.malware_outcome(clean, []).result == "pass"
+    broken = {"status": "ok", "malware": {"status": "error", "reason": "MALWARE_SCAN_FAILED"}}
+    assert source_scan.malware_outcome(broken, []).reason == "MALWARE_SCAN_FAILED"
+    gone = {"status": "error", "reason": "SCANNER_UNAVAILABLE"}
+    assert source_scan.malware_outcome(gone, []).reason == "SCANNER_UNAVAILABLE"
+    assert source_scan.malware_outcome(None, []).result == "indeterminate"

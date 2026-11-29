@@ -834,7 +834,7 @@ REPO_OWNER = re.compile(r"(?:github\.com|gitlab\.com|bitbucket\.org)[/:]([^/\s]+
 
 def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | None,
                 provider_blocked: bool) -> dict:
-    """「출처·공급망」 탭의 6줄 점검표(C.6). 수집된 값만 쓰고 검사 전이면 「검사 중」."""
+    """「출처·공급망」 탭의 8줄 점검표(C.6). 수집된 값만 쓰고 검사 전이면 「검사 중」."""
     by = {c["check"]: c for c in checks}
 
     def inputs(name: str) -> dict:
@@ -872,6 +872,7 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
     bad = any(c["result"] == "fail" and c["check"] in ("code_scan", "dependency_vulns")
               for c in checks)
     licenses = code.get("license_findings") or []
+    malware, rep = by.get("malware_scan") or {}, by.get("reputation") or {}
     net = (pack or {}).get("network")
     net_text = {"none": "차단", "hosts": "허용 호스트만", "any": "제한 없음"}.get(net, "")
     paths = [f"{a['path']} ({'읽기·쓰기' if a.get('mode') == 'rw' else '읽기'})"
@@ -897,6 +898,16 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
                 else Status("통과", "ok") if code or vuln_in else Status("판별 불가", "wait"),
                 " · ".join(f"{g} {n}" for g, n in found),
                 [f"코드 높음 {flaws[0]} · 비밀 의심 {flaws[1]} · 설정 오류 높음 이상 {flaws[2]}"]),
+            row("악성 코드", Status("실패", "error") if malware.get("result") == "fail"
+                else Status("검토 필요", "wait")
+                if malware.get("reason_code") == "MALWARE_SUSPECTED"
+                else Status("통과", "ok") if malware.get("result") == "pass"
+                else Status("판별 불가", "wait"),
+                labels.check_reason(malware) if malware else "로컬 서버만 검사합니다"),
+            row("출처 평판", Status("통과", "ok") if rep.get("result") == "pass"
+                else Status("검토 필요", "wait") if rep.get("reason_code") == "REPUTATION_LOW"
+                else Status("판별 불가", "wait"),
+                labels.check_reason(rep) if rep else "로컬 서버만 조회합니다"),
             row("권한·네트워크·격리", Status("넓음", "wait") if net == "any"
                 else Status("최소", "ok") if net else Status("판별 불가", "wait"),
                 f"네트워크 {net_text}" if net_text else "실행 묶음 없음(원격 서버)",

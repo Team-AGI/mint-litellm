@@ -47,7 +47,11 @@ LOCAL_CHECKS = (
     "sbom",
     "code_scan",
     "dependency_vulns",
+    "malware_scan",
+    "reputation",
 )
+# 하나가 실패해도 나머지를 마저 돌리는 공급망 검사(승인자가 결과를 한 번에 보게)
+SUPPLY_CHECKS = frozenset({"sbom", "code_scan", "dependency_vulns", "malware_scan", "reputation"})
 
 # 증거 유효 기간(일): 연결·정의 30, 공급망 90, 기타 365
 EVIDENCE_DAYS = {"connection": 30, "definitions": 30, "supply_chain": 90}

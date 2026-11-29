@@ -1,4 +1,4 @@
-"""공유 볼륨의 소스 검사 요청을 처리한다(코드·비밀·취약점·설정 오류·라이선스 검사).
+"""공유 볼륨의 소스 검사 요청을 처리한다(코드·비밀·취약점·설정 오류·라이선스·악성 패키지 검사).
 
 요청: /scan/<id>/request.json
   {"kind": "git", "repo": "https://github.com/조직/저장소", "commit": "<40자>"}
@@ -239,6 +239,62 @@ def _dependencies(root: Path, work: Path) -> dict:
         return {"trivy_failed": True}
 
 
+GUARDDOG = "/opt/guarddog/bin/guarddog"
+GUARDDOG_TIMEOUT = 120
+_WHEEL_NAME = re.compile(r"(?P<name>[A-Za-z0-9_.]+)-(?P<version>[A-Za-z0-9_.!+]+)-.+\.whl")
+_TEST_FILE = re.compile(r"(^|/)(__tests__|tests?|spec|__mocks__)/|\.(test|spec)\.[cm]?[jt]sx?:|"
+                        r"(^|/)test_[^/]*\.py:|_test\.py:")
+
+
+def guarddog_summary(doc: dict) -> dict:
+    """GuardDog 결과에서 규칙 이름·파일 위치만 남긴다(코드 줄은 버린다).
+
+    ``capability-*``는 패키지가 가진 기능(파일 삭제·외부 통신 등)이고, 나머지(``threat-*``와
+    메타데이터 규칙)는 악성 의심 신호다.
+    """
+    results = doc.get("results") if isinstance(doc, dict) else None
+    if not isinstance(results, dict):
+        raise ScanError("MALWARE_SCAN_FAILED")
+    findings, capabilities = [], []
+    for rule, hit in sorted(results.items()):
+        if not hit:
+            continue
+        if rule.startswith("capability-"):
+            capabilities.append(rule.removeprefix("capability-")[:60])
+            continue
+        places = [str(x.get("location", ""))[:200] for x in hit
+                  if isinstance(x, dict)] if isinstance(hit, list) else []
+        found = {"rule": str(rule)[:80], "files": places[:5]}
+        if places and all(_TEST_FILE.search(p) for p in places):
+            found["test_only"] = True  # 시험 코드에서만 걸렸다(실행 경로가 아니라 참고로만 보인다)
+        if rule == "typosquatting" and isinstance(hit, str):
+            found["similar"] = [n.strip()[:100] for n in hit.rsplit(":", 1)[-1].split(",")][:5]
+        findings.append(found)
+    return {"status": "ok", "rules": len(results), "findings": findings[:FINDINGS],
+            "capabilities": capabilities}
+
+
+def malware(root: Path, request: dict) -> dict:
+    """GuardDog 악성 패키지 검사. npm·PyPI는 이름·판본으로(메타데이터 규칙 포함), 저장소는 소스로.
+
+    GuardDog가 없거나 실패해도 다른 검사 결과는 그대로 둔다.
+    """
+    kind = request.get("kind")
+    if kind == "npm":
+        target = ["npm", "scan", str(request["name"]), "--version", str(request["version"])]
+    elif kind == "wheel" and (match := _WHEEL_NAME.fullmatch(str(request.get("wheel", "")))):
+        target = ["pypi", "scan", match["name"], "--version", match["version"]]
+    else:
+        target = ["npm" if (root / "package.json").is_file() else "pypi", "scan", str(root)]
+    try:
+        done = subprocess.run([GUARDDOG, *target, "--output-format", "json"],
+                              capture_output=True, text=True, timeout=GUARDDOG_TIMEOUT,
+                              check=False)
+        return guarddog_summary(json.loads(done.stdout or "{}"))
+    except (ScanError, OSError, ValueError, subprocess.TimeoutExpired):
+        return {"status": "error", "reason": "MALWARE_SCAN_FAILED"}
+
+
 def handle(request: dict) -> dict:
     with tempfile.TemporaryDirectory(prefix="scan-") as temp:
         work = Path(temp)
@@ -256,7 +312,7 @@ def handle(request: dict) -> dict:
             files = sum(1 for p in root.rglob("*") if p.is_file())
             return {"status": "ok", "files": files, "tree_sha256": tree_sha256(root),
                     "code": semgrep(root, work), "secrets": gitleaks(root, work),
-                    **_dependencies(root, work)}
+                    **_dependencies(root, work), "malware": malware(root, request)}
         except ScanError as error:
             return {"status": "error", "reason": str(error)}
         except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile,

@@ -237,7 +237,78 @@ CHECK = {
     "sbom": "구성요소 목록(SBOM)",
     "code_scan": "코드·비밀 검사(SAST)",
     "dependency_vulns": "의존성 취약점(SCA)",
+    "malware_scan": "악성 코드 탐지",
+    "reputation": "출처 평판",
 }
+REPUTATION_SIGNAL = {
+    "NEW_PACKAGE": "첫 발행 30일 이내",
+    "DEPRECATED_VERSION": "폐기 표시된 판본",
+    "NO_SOURCE_REPO": "출처 저장소 정보 없음",
+    "LOW_SCORECARD": "OpenSSF Scorecard 4점 미만",
+    "NO_RECORD": "공개 평판 기록 없음",
+}
+SCORECARD_CHECK = {
+    "Maintained": "유지 관리", "Code-Review": "코드 검토", "Dangerous-Workflow": "위험한 워크플로",
+    "Binary-Artifacts": "바이너리 포함", "Token-Permissions": "토큰 권한",
+}
+# GuardDog 규칙: 패키지가 가진 기능(capability-*)과 악성 의심 신호(threat-*·메타데이터)
+CAPABILITY = {
+    "filesystem-browser": "브라우저 자격·쿠키 접근", "filesystem-delete": "파일 삭제",
+    "filesystem-read": "파일 읽기", "filesystem-write-executable": "실행 파일 쓰기",
+    "network-download": "내려받기", "network-lolbas": "시스템 네트워크 도구 사용",
+    "network-outbound": "외부 통신", "process-hooks": "설치 스크립트",
+    "process-schedule": "예약 작업 등록", "process-spawn": "프로세스 실행",
+    "runtime-clipboard": "클립보드 접근",
+}
+MALWARE_RULE = {
+    "typosquatting": "유명 패키지와 닮은 이름(타이포스쿼팅)",
+    "potentially_compromised_email_domain": "관리자 메일 도메인 탈취 가능성",
+    "unclaimed_maintainer_email_domain": "관리자 메일 도메인이 비어 있음",
+    "deceptive_author": "작성자 정보 위장",
+    "repository_integrity_mismatch": "배포본과 저장소 내용 불일치",
+    "metadata_mismatch": "메타데이터 불일치",
+    "bundled_binary": "실행 파일 포함",
+    "direct_url_dependency": "주소로 직접 받는 의존성",
+    "provenance_regression": "발행 증명이 이전 판본보다 약해짐",
+    "risky_new_dependency": "새로 생긴 위험 의존성",
+    "threat-filesystem-autostart": "자동 실행 등록",
+    "threat-filesystem-destruction": "파일 대량 삭제",
+    "threat-filesystem-read": "자격·설정 파일 읽기",
+    "threat-network-dns-exfil": "DNS로 정보 유출",
+    "threat-network-exfil-messenger": "메신저로 정보 유출",
+    "threat-network-exfil-sysinfo": "시스템 정보를 외부로 전송",
+    "threat-network-exfiltration": "유출·C2 의심 도메인",
+    "threat-network-outbound-shady-links": "단축 주소·파일 공유 주소",
+    "threat-network-reverse-shell": "리버스 셸",
+    "threat-npm-dependency-confusion": "의존성 혼동",
+    "threat-npm-http-dependency": "HTTP 주소 의존성",
+    "threat-npm-preinstall-script": "설치 전 스크립트",
+    "threat-process-cryptomining": "암호화폐 채굴",
+    "threat-process-download-exec": "내려받아 실행",
+    "threat-process-hooks": "설치 스크립트에서 시스템 도구 실행",
+    "threat-process-injection-dll": "프로세스 주입",
+    "threat-process-memory": "프로세스 메모리 탈취",
+    "threat-process-powershell-encoded": "인코딩된 PowerShell 명령",
+    "threat-process-spawn-silent": "출력 없이 프로세스 실행",
+    "threat-process-sysinfo": "시스템 도구로 정보 수집",
+    "threat-runtime-dynamic-loader": "실행 중 코드 내려받아 적재",
+    "threat-runtime-enumeration": "시스템·네트워크 탐색",
+    "threat-runtime-environment-read": "환경 변수 읽기",
+    "threat-runtime-keylogging": "키 입력 가로채기",
+    "threat-runtime-screencapture": "화면 캡처",
+    "threat-runtime-self-propagation": "스스로 재배포(웜)",
+    "threat-runtime-system-info": "시스템 정보 수집",
+    "threat-setup-import-aliasing": "설치 스크립트의 위험 함수 별칭",
+    "threat-setup-network-in-install": "설치 중 네트워크 접속",
+    "threat-setup-suspicious-imports": "설치 스크립트의 수상한 가져오기",
+}
+_OBFUSCATION = "threat-runtime-obfuscation"
+
+
+def malware_rule(rule: str) -> str:
+    if rule.startswith(_OBFUSCATION):
+        return "코드 난독화"
+    return MALWARE_RULE.get(rule, f"악성 의심 규칙({rule})")
 INSPECTION_STATUS = {
     "issued": "단말 검사 대기", "consumed": "단말 검사 중", "submitted": "단말 검사 받음",
     "verified": "단말 검사 받음", "expired": "만료", "revoked": "철회", "invalid": "무효",
@@ -289,6 +360,12 @@ CHECK_REASON = {
     "SECRET_SCAN_FAILED": "비밀 검사 실패",
     "SCANNER_UNAVAILABLE": "소스 검사기가 응답하지 않음",
     "SCAN_INCOMPLETE": "검사 미완료",
+    "MALICIOUS_PACKAGE": "악성 패키지 DB(OpenSSF)에 등록됨",
+    "MALWARE_SUSPECTED": "악성 의심 규칙에 걸림",
+    "MALWARE_SCAN_FAILED": "악성 코드 검사를 하지 못함",
+    "REPUTATION_LOW": "평판 확인 필요",
+    "REPUTATION_UNREACHABLE": "평판 조회처에 닿지 못함",
+    "REPUTATION_DISABLED": "평판 조회를 끈 설치",
     "SPEC_INVALID": "신청 명세 형식 오류",
     "TIMEOUT": "검사 시간 초과",
     "VERSION_INVALID": "판본 형식 오류",
@@ -861,6 +938,22 @@ def scan_summary(check: dict) -> str:
                      f" · 설정 오류 높음 {high}"
                      f" · 라이선스 주의 {len(i.get('license_findings') or [])}")
         return text
+    if name == "malware_scan" and ("rules" in i or i.get("malicious")):
+        caps = " · ".join(pick(CAPABILITY, c) for c in i.get("capabilities") or [])
+        found = i.get("suspicious") or []
+        tests = sum(1 for f in found if f.get("test_only"))
+        return (f"악성 DB {len(i.get('malicious') or [])}건 · 의심 규칙 {len(found) - tests}건"
+                + (f"(시험 파일에서만 {tests}건)" if tests else "")
+                + (f" · 기능: {caps}" if caps else ""))
+    if name == "reputation" and ("signals" in i):
+        parts = [f"Scorecard {i['scorecard']}" if i.get("scorecard") is not None else "",
+                 f"별 {i['stars']:,}" if isinstance(i.get("stars"), int) else "",
+                 f"첫 발행 {i['first_release']}" if i.get("first_release") else "",
+                 "발행 증명 확인" if i.get("provenance") else "",
+                 *(pick(REPUTATION_SIGNAL, s) for s in i["signals"]),
+                 ("약한 항목: " + ", ".join(pick(SCORECARD_CHECK, c) for c in i["weak_checks"]))
+                 if i.get("weak_checks") else ""]
+        return " · ".join(p for p in parts if p) or "평판 정보 없음"
     return ""
 
 

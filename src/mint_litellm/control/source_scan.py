@@ -1,4 +1,4 @@
-"""로컬 신청의 공급망 검사: 구성요소 목록(SBOM)·의존성 취약점(SCA)·코드·비밀 검사(SAST).
+"""로컬 신청의 공급망 검사: 구성요소 목록(SBOM)·의존성 취약점(SCA)·코드·비밀 검사(SAST)·악성 코드.
 
 - SBOM은 서버에서 만든 실행 묶음의 휠 목록(이름·판본·해시)으로 만든다. 실제로 PC에 깔리는 것과 같다.
 - npm 출처는 묶음이 없다. 레지스트리의 그 판본(과 의존성 1단계)이 구성요소이고, 레지스트리의
@@ -195,11 +195,37 @@ def dependency_outcome(manifest: dict | None, feed: str,
             findings.append({"id": vuln_id, "package": name, "version": version,
                              "severity": info["severity"]})
     findings.sort(key=lambda f: -vuln.RANK.get(f["severity"], 0))
-    inputs = {"packages": len(keys), **counts, "findings": findings[:FINDINGS]}
+    # OpenSSF 악성 패키지 DB(MAL-)에 오른 구성요소. 악성 코드 검사가 이 목록으로 거절한다.
+    malicious = [{k: f[k] for k in ("id", "package", "version")} for f in findings
+                 if f["id"].startswith("MAL-")]
+    inputs = {"packages": len(keys), **counts, "findings": findings[:FINDINGS],
+              "malicious": malicious[:FINDINGS]}
     if npm is not None:
         inputs["unresolved"] = npm["unresolved"]
     if critical:
         return Outcome("fail", "CRITICAL_VULNERABILITY", method, inputs)
+    return Outcome("pass", None, method, inputs)
+
+
+def malware_outcome(result: dict | None, malicious: list[dict] | None) -> Outcome:
+    """악성 코드 탐지: OpenSSF 악성 패키지 DB(OSV ``MAL-``)에 오르면 실패, GuardDog 악성 의심
+    규칙에 걸리면 확인 필요. 패키지가 가진 기능(파일 삭제·외부 통신 등)은 참고로만 보인다."""
+    method = "malware:guarddog_osv"
+    known = list(malicious or [])
+    scan = (result or {}).get("malware") if (result or {}).get("status") == "ok" else None
+    inputs: dict = {"malicious": known[:FINDINGS]}
+    if isinstance(scan, dict) and scan.get("status") == "ok":
+        inputs |= {"rules": scan.get("rules", 0),
+                   "suspicious": (scan.get("findings") or [])[:FINDINGS],
+                   "capabilities": scan.get("capabilities") or []}
+    if known:
+        return Outcome("fail", "MALICIOUS_PACKAGE", method, inputs)
+    if "rules" not in inputs:
+        reason = (result or {}).get("reason") if (result or {}).get("status") != "ok" else None
+        return Outcome("indeterminate", reason if isinstance(reason, str) else
+                       "MALWARE_SCAN_FAILED", method, inputs)
+    if any(not f.get("test_only") for f in inputs["suspicious"]):  # 시험 파일에서만이면 참고
+        return Outcome("indeterminate", "MALWARE_SUSPECTED", method, inputs)
     return Outcome("pass", None, method, inputs)
 
 
