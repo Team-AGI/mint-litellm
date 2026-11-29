@@ -617,6 +617,24 @@ def _start_failed_after_approval(world):
     return request_id, row, ctx
 
 
+def test_an_approved_server_that_already_ran_on_a_pc_is_not_repacked(seeded):
+    # 검사기에서만 못 뜨는 서버(PC 설치물이 필요한 Ghidra 등)는 PC가 도구를 받으면 재시도하지 않는다
+    from types import SimpleNamespace
+
+    from mint_litellm.control import intake_jobs
+
+    world = seeded
+    request_id, row, _ = _start_failed_after_approval(world)
+    world.conn.execute(
+        "INSERT INTO mint.delivery_receipts (instance_id, intake_id, decision_version, stage)"
+        " VALUES (%s, %s, 1, 'first_response')", (INSTANCE, request_id))
+    assert svc.retry_state(world.conn, INSTANCE, world.intake(request_id)) is None
+    job = SimpleNamespace(conn=world.conn, instance_id=INSTANCE, checkpoint=lambda: None)
+    _past_retry_interval(world)
+    intake_jobs.local_pack_retry(job)
+    assert f"{request_id}/repack" not in [j["target_ref"] for j in world.jobs("intake_run")]
+
+
 def test_an_old_start_failure_record_is_retried_and_shows_the_retry_line(seeded):
     from types import SimpleNamespace
 
