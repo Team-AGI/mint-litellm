@@ -96,10 +96,11 @@ def test_the_tabs_are_summary_source_pack_content_and_evidence(world):
     assert "출처·공급망" in plain.text and "실행 묶음</a>" not in plain.text
 
 
-def test_the_source_tab_has_six_rows_and_the_original_check_table(world):
+def test_the_source_tab_has_eight_rows_and_the_original_check_table(world):
     intake = make_local(world)
     html = world.session_client("admin").get(f"/intakes/{intake}?tab=source").text
-    for label in ("출처·소유자", "고정", "의존성", "라이선스", "취약점·코드", "권한·네트워크·격리"):
+    for label in ("출처·소유자", "고정", "의존성", "라이선스", "취약점·코드", "악성 코드",
+                  "출처 평판", "권한·네트워크·격리"):
         assert f"<td class=\"nowrap\">{label}</td>" in html
     assert "묶음 파일 1개" in html and "허용 호스트만" in html and "승인 때 좁히기" in html
     assert "원본 검사 표" in html and "<th>실행 시각</th>" in html
@@ -183,3 +184,35 @@ def test_tool_calls_marks_uncalled_uncounted_and_out_of_contract_tools():
     assert [(r["tool"], r["calls"], r["blocked"], r["note"]) for r in rows] == [
         ("a", 3, 1, None), ("b", None, None, "미호출"), ("z", 2, 0, "계약 밖")]
     assert tool_calls(tools, [], False)[0]["note"] == "미집계"
+
+
+def test_malware_and_reputation_results_read_in_korean_on_both_tabs(world):
+    import json as _json
+
+    intake = make_local(world)
+    rows = [
+        ("malware_scan", "indeterminate", "MALWARE_SUSPECTED", {
+            "malicious": [], "rules": 63, "capabilities": ["filesystem-delete", "network-outbound"],
+            "suspicious": [
+                {"rule": "threat-network-reverse-shell", "files": ["pkg/x.js:9"]},
+                {"rule": "threat-filesystem-read", "files": ["t/__tests__/a.test.js:1"],
+                 "test_only": True},
+                {"rule": "typosquatting", "files": [], "similar": ["requests"]}]}),
+        ("reputation", "indeterminate", "REPUTATION_LOW", {
+            "signals": ["DEPRECATED_VERSION"], "scorecard": 3.9, "stars": 1302,
+            "first_release": "2014-03-14T00:00:00Z"[:10], "provenance": False,
+            "weak_checks": ["Maintained"]}),
+    ]
+    for name, result, reason, inputs in rows:
+        world.query("INSERT INTO mint.intake_checks (id, instance_id, intake_id, \"check\","
+                    " attempt, result, reason_code, method, inputs) VALUES (gen_random_uuid(),"
+                    " 'inst1', %s, %s, 1, %s, %s, 'm', %s::jsonb)",
+                    intake, name, result, reason, _json.dumps(inputs))
+    client = world.session_client("admin")
+    html = client.get(f"/intakes/{intake}?tab=source").text
+    assert "악성 DB 0건 · 의심 규칙 2건(시험 파일에서만 1건) · 기능: 파일 삭제 · 외부 통신" in html
+    assert "리버스 셸 · pkg/x.js:9" in html and "시험 파일에서만" in html
+    assert "유명 패키지와 닮은 이름(타이포스쿼팅) · 닮은 패키지 requests" in html
+    assert "Scorecard 3.9 · 별 1,302" in html and "폐기 표시된 판본" in html
+    assert "약한 항목: 유지 관리" in html and "threat-" not in html and "DEPRECATED" not in html
+    assert html.count("검토 필요") >= 2
