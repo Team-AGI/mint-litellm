@@ -733,6 +733,10 @@ def local_pack_retry(job: JobContext) -> None:
         " AND NOT EXISTS (SELECT 1 FROM mint.endpoint_inspections e"
         " WHERE e.instance_id = i.instance_id AND e.intake_id = i.id"
         " AND e.status IN ('issued', 'consumed'))"
+        # 마지막 검사가 끝나고 재시도 간격이 지난 것만. 주기 작업이 오래 걸린 검사 뒤에 밀려 바로
+        # 돌면 무거운 신청은 쉬지 않고 다시 검사되어 관리자가 결정할 틈이 없었다.
+        " AND NOT EXISTS (SELECT 1 FROM mint.intake_checks r WHERE r.instance_id = i.instance_id"
+        " AND r.intake_id = i.id AND r.ran_at > now() - %s)"
         " AND ((i.status IN ('indeterminate', 'failed', 'passed') AND ((NOT EXISTS ("
         " SELECT 1 FROM mint.deployment_contracts d WHERE d.instance_id = i.instance_id"
         " AND d.server_id = i.server_id AND d.status = 'candidate'"
@@ -744,7 +748,8 @@ def local_pack_retry(job: JobContext) -> None:
         " OR (i.status = 'decided' AND i.decision IN ('approved', 'exception')"
         " AND EXISTS (SELECT 1 FROM mint.servers s WHERE s.instance_id = i.instance_id"
         " AND s.server_id = i.server_id AND s.status = 'approved') AND " + _APPROVED_FAILED + "))",
-        (job.instance_id, list(RETRYABLE_PACK_REASONS), list(START_FAILED_REASONS)),
+        (job.instance_id, intakes.RETRY_EVERY, list(RETRYABLE_PACK_REASONS),
+         list(START_FAILED_REASONS)),
     )
     for row in rows:
         job.checkpoint()
