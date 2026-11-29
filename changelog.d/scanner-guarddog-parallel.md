@@ -1,0 +1,1 @@
+- 소스 검사기가 악성 코드 검사(GuardDog)를 Semgrep·Gitleaks·Trivy와 동시에 돌려 신청 검사 시간이 줄었다(npm 패키지 약 15초에서 약 10초, GitHub 저장소 약 16초에서 약 12초).

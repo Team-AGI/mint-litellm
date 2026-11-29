@@ -332,9 +332,18 @@ def handle(request: dict) -> dict:
             else:
                 raise ScanError("SOURCE_UNSUPPORTED")
             files = sum(1 for p in root.rglob("*") if p.is_file())
+            # GuardDog(npm은 패키지를 다시 받아 10초 안팎)는 다른 검사와 동시에 돌린다.
+            # 실패는 malware()가 결과로 돌려주고, 끝날 때까지 기다린 뒤에 임시 폴더를 지운다.
+            box: dict = {}
+            side = threading.Thread(target=lambda: box.update(malware=malware(root, request)))
+            side.start()
+            try:
+                found = {"code": semgrep(root, work), "secrets": gitleaks(root, work),
+                         **_dependencies(root, work)}
+            finally:
+                side.join()
             return {"status": "ok", "files": files, "tree_sha256": tree_sha256(root),
-                    "code": semgrep(root, work), "secrets": gitleaks(root, work),
-                    **_dependencies(root, work), "malware": malware(root, request)}
+                    **found, "malware": box["malware"]}
         except ScanError as error:
             return {"status": "error", "reason": str(error)}
         except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile,
