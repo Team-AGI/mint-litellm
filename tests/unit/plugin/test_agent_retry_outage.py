@@ -140,3 +140,21 @@ def test_a_litellm_admin_outage_only_retries_the_sync_job():
 
     with pytest.raises(LiteLLMUnreachable):
         _reachable(handler)(SimpleNamespace(instance_id="avl-test", conn=None))
+
+
+def test_a_confirmation_condition_still_holds_while_the_policy_engine_is_down(tmp_path):
+    wanted = {"require_user_confirmation": {"tools": ["search"], "purpose": "전송"}}
+    h = harness(
+        tmp_path,
+        snapshot(server=SERVER, tool_contracts=CONTRACTS, approvals=(approval(conditions=wanted),)),
+        evaluate=evaluator(failure=StageResult.stop(Reason.DEPENDENCY_FAILURE)),
+    )
+    h.snapshots.confirmations = []
+
+    async def create(params):
+        h.snapshots.confirmations.append(params)
+
+    h.snapshots.request_confirmation = create
+    outage = call(h)
+    assert not outage.allowed and outage.snapshot.policy_degraded is True
+    assert outage.snapshot.stop.reason_code == Reason.CONFIRMATION_REQUIRED

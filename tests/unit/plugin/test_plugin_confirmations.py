@@ -60,7 +60,7 @@ def test_human_stops_and_requests_only_selected_display_values(tmp_path):
     assert not result.allowed and result.snapshot.stop.reason_code == Reason.CONFIRMATION_REQUIRED
     (pending,) = h.snapshots.confirmations
     assert pending["key_token"] == KEY and pending["principal_id"] == "u1"
-    assert pending["display"] == {"q": ("비밀" * 150)[:256]}
+    assert pending["display"] == {"q": ("비밀" * 60) + "…(300자)"}
     events = json.dumps([e.payload for e in h.store.events.values()], ensure_ascii=False)
     assert "비밀" not in events
     assert not h.buffer.has_pending() and h.stderr.getvalue() == ""
@@ -134,9 +134,13 @@ def test_display_without_fields_has_only_keys_and_sizes():
     assert confirmation_display({"q": "한글", "n": 3}, ()) == {
         "keys": ["n", "q"], "sizes": {"q": 6, "n": 1},
     }
+    long = json.dumps({"x": "a" * 300})
     assert confirmation_display({"n": {"x": "a" * 300}}, ("n", "missing"))["n"] == (
-        json.dumps({"x": "a" * 300})[:256]
+        f"{long[:120]}…({len(long)}자)"
     )
+    values = {"to": "alice@example.com", "key": "ghp_" + "a" * 36}
+    shown = confirmation_display(values, ("to", "key"))
+    assert shown["to"] == "al***@example.com" and "ghp_" not in shown["key"]
 
 
 def test_conflicting_confirmation_purposes_stop_and_fields_are_unioned():
