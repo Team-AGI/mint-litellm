@@ -5036,7 +5036,11 @@ def inferred_hosts(argv: list[str], env_values: dict[str, str]) -> list[str]:
 def resolve_target(args, home: Path) -> tuple[str | None, str | None, list[str], list[str]]:
     """(서버 이름, 원격 주소, 명령 토큰, 하네스 항목의 환경 변수 이름). 대상은 주소 아니면 명령."""
     name, tokens = args.name, list(args.command or [])
-    if args.source:
+    if args.source and is_url(args.source):  # --from 저장소·원격 주소: 이름과 주소를 따로 준 경우
+        if tokens:
+            raise AddError("--from 주소와 실행 명령은 함께 쓸 수 없습니다")
+        return name, args.source, [], []
+    if args.source:  # --from 하네스:항목 — 이 PC 하네스 설정에 있는 서버를 가져온다
         harness, _, item = args.source.partition(":")
         entry = harness_entry(home, harness, item)
         if entry is None:
@@ -7420,7 +7424,8 @@ def build_parser() -> Parser:
         'mint server add fetch --purpose "웹 읽기" -- uvx mcp-server-fetch==2025.4.7')  # fmt: skip
     add.add_argument("name", nargs="?", help="원격·저장소 주소나 패키지, 또는 실행 명령 앞의 이름")
     add.add_argument("command", nargs="*", help="-- 뒤의 실행 명령(uvx 패키지==판본 등)")
-    add.add_argument("--from", dest="source", metavar="주소", help="저장소 주소(이름과 따로 줄 때)")
+    add.add_argument("--from", dest="source", metavar="주소",
+                     help="저장소·원격 주소, 또는 하네스:항목(이 PC 설정에서)")
     add.add_argument("--purpose", metavar="목적",
                      help="사용 목적(필수. 터미널에서 --yes 없이 부르면 물어봅니다)")  # fmt: skip
     add.add_argument("--grade", metavar="등급", help=f"자료 등급 {GRADE_CHOICES}(기본: 내부)")

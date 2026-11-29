@@ -16,7 +16,7 @@ $ python src/mint_litellm/endpoint/kit/mint_kit.py server add --help
   --debug               오류 때 자세한 흔적도 보입니다
   --non-interactive     묻지 않고 실패합니다(입력이 터미널이 아니면 자동으로 켜집니다)
   -h, --help            이 도움말을 보입니다
-  --from 주소             저장소 주소(이름과 따로 줄 때)
+  --from 주소             저장소·원격 주소, 또는 하네스:항목(이 PC 설정에서)
   --purpose 목적          사용 목적(필수. 터미널에서 --yes 없이 부르면 물어봅니다)
   --grade 등급            자료 등급 공개·내부·기밀·제한(기본: 내부)
   --network {none,hosts}
