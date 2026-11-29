@@ -41,6 +41,15 @@ def test_a_name_and_an_address_make_a_remote_request_and_sse_is_read_from_the_pa
     assert code == 0 and sent[0]["server_id"] == "docs" and sent[0]["transport"] == "sse"
 
 
+def test_from_takes_an_address_with_a_separate_name_like_the_help_says(tmp_path):
+    code, sent, _ = add(tmp_path, name="docs", command=[], source="https://a.example.com/mcp")
+    assert code == 0 and sent[0]["server_id"] == "docs" and sent[0]["url"] == (
+        "https://a.example.com/mcp")
+    code, sent, lines = add(tmp_path, name="docs", command=["uvx", "x"],
+                            source="https://a.example.com/mcp")
+    assert code != 0 and not sent and any("함께 쓸 수 없" in line for line in lines)
+
+
 @pytest.mark.parametrize(
     ("url", "text"),
     [("http://a.example.com/mcp", "https"), ("https://a.example.com:8080/mcp", "포트 8080"),
