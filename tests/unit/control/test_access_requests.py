@@ -178,3 +178,26 @@ def test_grant_adds_a_user_approval_on_the_servers_relation(world, monkeypatch):
     other = open_request(world, tool="x", reason="APPROVAL_ABSENT")
     with pytest.raises(ControlError):  # 기간은 7·30·90일 중 하나
         world.call(lambda ctx: svc.resolve_grant(ctx, None, other, valid_days=5))
+
+
+def test_retiring_a_server_revokes_its_active_approvals(world):
+    from mint_litellm.control.services import servers as server_svc
+
+    org = approved_server(world)
+    relation = fetchone(world.conn, "SELECT id FROM mint.usage_relations WHERE server_id = 'srv-a'")
+    world.conn.execute(
+        "INSERT INTO mint.approvals (id, instance_id, org_id, relation_id, class, server_id,"
+        " tools, scope_type, scope_id, valid_from, valid_until, basis, granted_by, requested_by,"
+        " status) VALUES (gen_random_uuid(), %s, %s, %s, 'standard', 'srv-a', '{*}', 'user',"
+        " 'employee', now(), now() + interval '30 days', '{}', 'admin', 'x', 'active')",
+        (INSTANCE, org, relation["id"]))
+    world.conn.execute("UPDATE mint.servers SET status = 'approved' WHERE server_id = 'srv-a'")
+    world.conn.commit()
+    count = "SELECT count(*) AS n FROM mint.approvals WHERE server_id = 'srv-a' AND status = %s"
+    assert fetchone(world.conn, count, ("active",))["n"] >= 1
+    world.call(lambda ctx: server_svc.terminate(ctx, "srv-a", reason="시험 폐기"))
+    assert fetchone(world.conn, count, ("active",))["n"] == 0
+    assert {r["revoke_reason"] for r in fetchall(
+        world.conn, "SELECT revoke_reason FROM mint.approvals WHERE server_id = 'srv-a'"
+        " AND status = 'revoked'")} == {
+        "서버 폐기"}

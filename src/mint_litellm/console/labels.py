@@ -137,6 +137,7 @@ RELATION = {
     "active": Status("이용 중", "ok"),
     "terminating": Status("종료 중", "wait"),
     "terminated": Status("종료됨", "off"),
+    "server_gone": Status("서버 폐기", "off"),
 }
 ORG = {"active": Status("운영 중", "ok"), "closed": Status("닫힘", "off")}
 ALLOWLIST = {

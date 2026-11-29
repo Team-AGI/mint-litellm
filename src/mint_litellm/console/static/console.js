@@ -302,3 +302,48 @@ window.addEventListener("resize", function () {
     if (chart) chart.resize();
   });
 });
+// 증빙 종류마다 「해당 없음」 허용 여부가 다르다: 고른 종류가 허용할 때만 칸을 연다
+document.addEventListener("change", function (event) {
+  var select = event.target.closest("[data-na-toggle]");
+  if (!select || !select.form) return;
+  var box = select.form.querySelector("[data-na-box]");
+  if (!box) return;
+  var allowed = select.selectedOptions[0] && select.selectedOptions[0].hasAttribute("data-na");
+  box.disabled = !allowed;
+  if (!allowed) box.checked = false;
+});
+// 긴 칸: 표 칸·상세 값의 글이 길면 3줄로 접고 눌러서 펼친다(단추·입력·펼침이 든 칸은 그대로 둔다)
+var LONG_TEXT = 160;
+function clampLong(root) {
+  (root || document).querySelectorAll("td:not([data-long-seen]), dl.detail dd:not([data-long-seen])").forEach(function (cell) {
+    cell.setAttribute("data-long-seen", "");
+    if (cell.querySelector("button, a, input, select, textarea, details, form, pre, table, .badge")) return;
+    if ((cell.textContent || "").trim().length <= LONG_TEXT) return;
+    var box = document.createElement("div");
+    box.className = "clamp";
+    while (cell.firstChild) box.appendChild(cell.firstChild);
+    cell.appendChild(box);
+    if (cell.closest("table.clickable")) { cell.classList.add("long-static"); return; }  // 행을 누르면 상세로 간다
+    cell.classList.add("long");
+    cell.setAttribute("tabindex", "0");
+    cell.setAttribute("aria-expanded", "false");
+    cell.title = "눌러서 전체 보기";
+  });
+}
+function toggleLong(cell) {
+  var open = cell.classList.toggle("open");
+  cell.setAttribute("aria-expanded", open ? "true" : "false");
+  cell.title = open ? "눌러서 접기" : "눌러서 전체 보기";
+}
+document.addEventListener("click", function (event) {
+  var cell = event.target.closest(".long");
+  if (cell && !window.getSelection().toString()) toggleLong(cell);
+});
+document.addEventListener("keydown", function (event) {
+  if ((event.key === "Enter" || event.key === " ") && event.target.classList && event.target.classList.contains("long")) {
+    event.preventDefault();
+    toggleLong(event.target);
+  }
+});
+document.addEventListener("DOMContentLoaded", function () { clampLong(); });
+document.addEventListener("htmx:afterSettle", function (event) { clampLong(event.target); });
