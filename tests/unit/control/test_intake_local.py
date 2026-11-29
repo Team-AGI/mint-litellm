@@ -39,6 +39,8 @@ class Fake:
         self.existing = existing or {}
         self.records, self.stored, self.graded, self.updates = [], [], [], []
         self.outcomes = {}
+        self.scans = []
+        self.sca = checks.Outcome("pass", None, "sca:osv")
         self.conn = SimpleNamespace(execute=lambda sql, args: self.updates.append(args))
         self.job = SimpleNamespace(
             conn=self.conn, instance_id="i", settings=SimpleNamespace(local_python="/opt/py3"),
@@ -59,10 +61,13 @@ class Fake:
         )
         monkeypatch.setattr(intake_jobs, "intakes", fake_intakes)
         monkeypatch.setattr(intake_jobs, "fetchone", lambda *a, **k: None)
-        monkeypatch.setattr(intake_jobs.source_scan, "request_scan",
-                            lambda *a, **k: {"status": "ok", "files": 1})
+        monkeypatch.setattr(intake_jobs.source_scan, "request_scan", lambda *a, **k: (
+            self.scans.append(a) or {"status": "ok", "files": 1, "malware": {
+                "status": "ok", "rules": 60, "findings": [], "capabilities": []}}))
         monkeypatch.setattr(intake_jobs.source_scan, "dependency_outcome",
-                            lambda *a, **k: checks.Outcome("pass", None, "sca:osv"))
+                            lambda *a, **k: self.sca)
+        monkeypatch.setattr(intake_jobs.reputation, "outcome",
+                            lambda *a, **k: checks.Outcome("pass", None, "reputation:deps.dev"))
         monkeypatch.setattr(intake_jobs, "_allowlists", lambda *_: [])
         monkeypatch.setattr(intake_jobs.allowlist_domain, "ensure_defaults", lambda ctx: None)
         stored = [checks.tool_definition(TOOL)]
@@ -250,3 +255,14 @@ def test_the_windows_pack_is_built_from_the_same_spec(monkeypatch):
     fake.install(monkeypatch, build=record)
     fake.run()
     assert seen == [("pkg", "1.0", "3.12", False), ("pkg", "1.0", "3.12", True)]
+
+
+def test_supply_chain_checks_all_run_even_after_one_fails_and_share_one_scan(monkeypatch):
+    fake = Fake()
+    fake.install(monkeypatch)
+    fake.sca = checks.Outcome("fail", "CRITICAL_VULNERABILITY", "sca:osv", {
+        "malicious": [{"id": "MAL-1", "package": "pkg", "version": "1"}]})
+    result = {name: (r, why) for name, r, why in fake.run()}
+    assert result["dependency_vulns"] == ("fail", "CRITICAL_VULNERABILITY")
+    assert result["malware_scan"] == ("fail", "MALICIOUS_PACKAGE")
+    assert result["reputation"] == ("pass", None) and len(fake.scans) == 1

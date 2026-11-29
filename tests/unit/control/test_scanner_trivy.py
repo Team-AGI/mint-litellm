@@ -102,3 +102,31 @@ def test_an_npm_tarball_is_unpacked_only_when_its_hash_is_the_pinned_one(tmp_pat
         scan._from_npm({**request, "integrity": "sha512-" + "A" * 86 + "=="}, tmp_path / "x")
     with pytest.raises(scan.ScanError, match="SOURCE_UNSUPPORTED"):
         scan._from_npm({**request, "name": "../x"}, tmp_path / "y")
+
+
+def test_guarddog_results_keep_rule_names_and_locations_but_not_code():
+    doc = {"results": {
+        "typosquatting": "This package closely resembles: requests, request",
+        "bundled_binary": None,
+        "capability-network-outbound": [{"location": "pkg/a.js:1", "code": "fetch()"}],
+        "threat-network-reverse-shell": [{"location": "pkg/b.js:9", "code": "nc -e sh"}],
+        "threat-process-memory": {},
+        "threat-filesystem-read": [{"location": "pkg/__tests__/a.test.js:3", "code": "x"},
+                                   {"location": "tests/test_x.py:4", "code": "y"}],
+    }}
+    out = scan.guarddog_summary(doc)
+    assert out["capabilities"] == ["network-outbound"] and out["rules"] == 6
+    assert out["findings"] == [
+        {"rule": "threat-filesystem-read", "test_only": True,
+         "files": ["pkg/__tests__/a.test.js:3", "tests/test_x.py:4"]},
+        {"rule": "threat-network-reverse-shell", "files": ["pkg/b.js:9"]},
+        {"rule": "typosquatting", "files": [], "similar": ["requests", "request"]}]
+    assert "nc -e" not in str(out)
+    with pytest.raises(scan.ScanError):
+        scan.guarddog_summary({"issues": 0})
+
+
+def test_a_missing_guarddog_does_not_break_the_other_scans(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(scan, "GUARDDOG", str(tmp_path / "nowhere"))
+    assert scan.malware(tmp_path, {"kind": "git"}) == {
+        "status": "error", "reason": "MALWARE_SCAN_FAILED"}
