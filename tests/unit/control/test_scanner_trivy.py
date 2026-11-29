@@ -138,3 +138,16 @@ def test_guarddog_json_after_warning_lines_is_still_read(tmp_path: Path, monkeyp
     fake.chmod(0o755)
     monkeypatch.setattr(scan, "GUARDDOG", str(fake))
     assert scan.malware(tmp_path, {"kind": "git"})["status"] == "ok"
+
+
+def test_guarddog_runs_while_the_other_scanners_run(monkeypatch):
+    import threading
+    started = threading.Event()
+    monkeypatch.setattr(scan, "_from_git", lambda request, root: (root / "a.py").write_text("x"))
+    monkeypatch.setattr(scan, "malware", lambda root, request: started.set() or {"status": "ok"})
+    monkeypatch.setattr(scan, "semgrep", lambda root, work: {"overlap": started.wait(5)})
+    monkeypatch.setattr(scan, "gitleaks", lambda root, work: {})
+    monkeypatch.setattr(scan, "_dependencies", lambda root, work: {"deps": 1})
+    out = scan.handle({"kind": "git"})
+    assert out["code"] == {"overlap": True}
+    assert out["malware"] == {"status": "ok"} and out["deps"] == 1 and out["files"] == 1
