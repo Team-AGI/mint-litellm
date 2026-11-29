@@ -30,7 +30,7 @@
 {% if next_step %}<div class="effect">다음 행동: {% if next_step == '증빙 첨부' %}<a href="?tab=evidence">{{ next_step }}</a>{% else %}{{ next_step }}{% endif %}</div>{% endif %}
 <div class="cards">
   {% set review = checks | selectattr('shown', 'equalto', 'review') | list | length %}
-  {{ m.kpi('검사 통과', passed ~ ' / ' ~ checks_total, note=('그중 검토 필요 ' ~ review) if review else none, level='danger' if failed else ('wait' if passed != checks_total or review else none)) }}
+  {{ m.kpi('검사 통과', passed ~ ' / ' ~ checks_total, note=('검토 필요 ' ~ review) if review else none, level='danger' if failed else ('wait' if passed != checks_total or review else none)) }}
   {{ m.kpi('높음 이상 도구', high_risk, note='낮음 ' ~ risk.low ~ ' · 보통 ' ~ risk.medium ~ ' · 높음 ' ~ risk.high ~ ' · 심각 ' ~ risk.critical, level='wait' if high_risk) }}
   {% if i.decision == 'withdrawn' %}{{ m.kpi('증빙', '승인 심사 종료') }}{% else %}{{ m.kpi('권장 증빙', proof[0] ~ ' / ' ~ proof[1], '?tab=evidence', level='wait' if lacking) }}{% endif %}
 </div>
@@ -140,7 +140,10 @@
 {% if i.status == 'indeterminate' and not hold %}
 <form method="post" action="/intakes/{{ i.id }}/decision" class="form" id="exception">
   {{ m.csrf(actor) }}<input type="hidden" name="state_version" value="{{ i.state_version }}"><input type="hidden" name="decision" value="except">
-  <label>대상(사용자 식별자·팀){% if requester_name %} <small class="muted">{{ requester_name }}</small>{% endif %}<input name="scope_id" list="people" value="{{ default_target }}"{% if not default_target %} required{% endif %}></label>
+  {% if default_target %}<p class="muted">예외 승인하면: {{ requester_name or default_target }}</p>
+  <details><summary>대상 바꾸기</summary>{% endif %}
+  <label>대상(사람·팀)<input name="scope_id" list="people" value="{{ default_target }}"{% if not default_target %} required{% endif %}></label>
+  {% if default_target %}</details>{% endif %}
   <label>예외 사유(필수)<textarea name="reason" required maxlength="500"></textarea></label>
   <p class="muted">최대 {{ max_exception_days }}일 · 판별하지 못한 검사를 건너뛰고 승인합니다.</p>
   <button type="submit">예외 승인</button>

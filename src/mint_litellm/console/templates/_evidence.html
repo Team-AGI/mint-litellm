@@ -11,7 +11,7 @@
   <label>문서 해시<input name="sha256" maxlength="64"></label>
   <label>유효 기간(일)<input type="number" name="valid_days" min="1"></label>
   <label class="full">확인한 내용<textarea name="summary" required></textarea></label>
-  {% set na_kinds = kinds | selectattr('not_applicable_ok') | map(attribute='label') | list %}{% if na_kinds %}<label class="radio full"><input type="checkbox" name="not_applicable" value="1" data-na-box{% if not kinds[0].not_applicable_ok %} disabled{% endif %}> 해당 없음으로 확인 <small class="muted">({{ na_kinds | length }}개 종류에서만: {% for x in na_kinds %}{{ x }}{% if not loop.last %}, {% endif %}{% endfor %})</small></label>{% endif %}
+  {% set na_kinds = kinds | selectattr('not_applicable_ok') | map(attribute='label') | list %}{% if na_kinds %}<label class="radio full" data-na-row{% if not kinds[0].not_applicable_ok %} hidden{% endif %}><input type="checkbox" name="not_applicable" value="1" data-na-box{% if not kinds[0].not_applicable_ok %} disabled{% endif %}> 해당 없음으로 확인 <small class="muted">({{ na_kinds | length }}개 종류에서만: {% for x in na_kinds %}{{ x }}{% if not loop.last %}, {% endif %}{% endfor %})</small></label>{% endif %}
   <div class="actions full"><button type="submit" class="primary">증빙 첨부</button></div>
 </form>
 {% endif %}

@@ -182,7 +182,27 @@ def _fold(path: str) -> str:
     return path.lower() if _DRIVE_PATH.match(path) else path
 
 
-def _traversal(text: str, allowed_paths: Collection[str], unrestricted: bool) -> bool:
+# 운영체제의 최상위 폴더(Linux·macOS·Windows, 비교는 소문자). 선언 폴더로 격리 실행하는 로컬
+# 서버는 이 아래만 파일 경로로 본다. 「/base64-9f3133」(Ghidra 프로젝트 안 이름)·「/api/v1」처럼
+# /로 시작하는 식별자는 파일 경로가 아니고, 그 밖의 최상위 경로는 격리 실행기가 붙이지 않는다.
+OS_ROOTS = frozenset({
+    "", "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32", "media", "mnt",
+    "nix", "opt", "proc", "root", "run", "sbin", "snap", "srv", "sys", "tmp", "usr", "var",
+    "applications", "cores", "library", "private", "system", "users", "volumes",
+    "program files", "program files (x86)", "programdata", "windows",
+})
+
+
+def _os_path(text: str, path: str) -> bool:
+    """정규화한 절대 경로가 운영체제 파일 경로로 읽히는가(홈·드라이브·UNC·최상위 폴더)."""
+    if _HOME_PATH.match(text) or _DRIVE_PATH.match(path) or path.startswith("//"):
+        return True
+    return path.split("/")[1].lower() in OS_ROOTS
+
+
+def _traversal(
+    text: str, allowed_paths: Collection[str], unrestricted: bool, os_paths_only: bool = False
+) -> bool:
     for variant in (text,):
         flat = variant.replace("\\", "/")
         if ".." in flat.split("/"):
@@ -190,6 +210,8 @@ def _traversal(text: str, allowed_paths: Collection[str], unrestricted: bool) ->
         # 제한된 경우 절대 경로는 지정된 폴더 안이어야 한다.
         if not unrestricted and _is_absolute(variant) and "://" not in variant:
             path = _fold(posixpath.normpath(flat))
+            if os_paths_only and not _os_path(variant, path):
+                continue
             if not any(
                 path == _fold(a) or path.startswith(_fold(a).rstrip("/") + "/")
                 for a in allowed_paths
@@ -233,9 +255,12 @@ def compute_patterns(
     allowed_paths: Collection[str] = (),
     paths_unrestricted: bool = False,
     secret_markers: Collection[str] = (),
+    os_paths_only: bool = False,
 ) -> dict[str, bool]:
     """``allowed_hosts``는 소문자 호스트, ``allowed_networks``는 등록한 IP·CIDR(그 안의 주소는
-    허용 목적지이자 내부 주소 예외), ``allowed_paths``는 정규화된 절대 경로 접두."""
+    허용 목적지이자 내부 주소 예외), ``allowed_paths``는 정규화된 절대 경로 접두.
+    ``os_paths_only``이면 운영체제 최상위 폴더 아래의 절대 경로만 폴더 밖으로 본다(선언 폴더로
+    격리 실행하는 로컬 서버)."""
     result = dict.fromkeys(NAMES, False)
     try:
         # 상한 검사를 모두 끝낸 뒤에 훑는다. 상한을 넘는 인자는 훑어 봐야 결과가 같다(모두 참).
@@ -253,7 +278,7 @@ def compute_patterns(
                     bare, loose=False
                 ):
                     result["private_host"] = True
-                if _traversal(text, allowed_paths, paths_unrestricted):
+                if _traversal(text, allowed_paths, paths_unrestricted, os_paths_only):
                     result["path_traversal"] = True
                 if any(marker in text for marker in secret_markers):
                     result["secret_like"] = True

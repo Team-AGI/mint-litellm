@@ -1047,8 +1047,11 @@ def intake_page(
     answered = approved and usage_reader.has_response(  # 성공 응답이 돌아온 호출만
         actor.conn, actor.instance, intake["server_id"])
     refused = next((t for t in seen if t["blocked"]), None)
-    # npm은 PC가 처음 띄울 때 도구를 받는다: 그 전까지는 실패가 아니라 다음 단계 대기다
-    failure = ("discovered", why) if lost and not first_run else None
+    # npm은 PC가 처음 띄울 때 도구를 받는다: 그 전까지는 실패가 아니라 다음 단계 대기다.
+    # 서버 쪽 검사가 도구를 못 받았어도 PC가 아직 서버를 띄우지 않았으면 PC 수신·시작을 기다린다
+    # (실패로 보이면 앞 단계까지 완료로 채워져 PC가 받은 것처럼 보인다).
+    started = any(r["stage"] in ("started", "discovered", "first_response") for r in receipts)
+    failure = ("discovered", why) if lost and not first_run and started else None
     if refused and not answered and not lost:
         failure = ("first_response", labels.outcome_reason(refused.get("reason")))
     delivery = delivery_progress(
@@ -1130,7 +1133,8 @@ def intake_page(
         "decision_form": decision_form or {},
         "hold": hold,
         "provider_blocked": provider_blocked,
-        "passed": sum(1 for c in counted if c["result"] == "pass"),
+        # 화면에 「통과」로 보이는 것만 센다(위험 발견이 있는 코드 검사는 「검토 필요」로 따로 센다)
+        "passed": sum(1 for c in counted if shown_result(c) == "pass"),
         "failed": sum(1 for c in counted if c["result"] == "fail"),
         "checks_total": len(counted),
         "risk": risk,

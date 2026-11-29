@@ -254,3 +254,31 @@ def test_dictionary_keys_are_inspected_like_values():
     assert patterns({"../x": 1})["path_traversal"]
     assert patterns({"AKIAxxxx": 1}, secret_markers=["AKIA"])["secret_like"]
     assert patterns({"k" * (MAX_STRING_BYTES + 1): 1}) == dict.fromkeys(NAMES, True)
+
+
+@pytest.mark.parametrize(
+    ("text", "outside"),
+    [
+        ("/base64-9f3133", False),  # Ghidra 프로젝트 안 이름(도구가 돌려준 값을 다음 도구에 넘김)
+        ("/api/v1/items", False),
+        ("/etc/passwd", True),
+        ("/home/u/.ssh/id_rsa", True),
+        ("/Users/a/x", True),
+        ("/srv/docs/a.txt", False),
+        ("/srv/docs2/a.txt", True),
+        ("C:/Windows/win.ini", True),
+        (BS + "Windows" + BS + "win.ini", True),
+        ("//host/share/x", True),
+        ("~/.ssh/id_rsa", True),
+        ("/", True),
+        ("/base64-9f3133/../../etc/passwd", True),
+    ],
+)
+def test_declared_folders_check_only_os_file_paths(text, outside):
+    got = patterns({"p": text}, allowed_paths=["/srv/docs"], os_paths_only=True)
+    assert got["path_traversal"] is outside
+
+
+def test_explicit_allowed_paths_still_check_every_absolute_path():
+    # 관리자가 승인 조건에 적은 허용 경로(원격 서버의 /data 등)는 최상위 이름과 무관하게 본다
+    assert patterns({"p": "/data/secret"}, allowed_paths=["/data/public"])["path_traversal"]

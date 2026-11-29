@@ -752,6 +752,7 @@ def _argument_patterns(
                 and (approved or conditions.get("allowed_paths_unrestricted") is True)
             ),
             secret_markers=secret_markers,
+            os_paths_only=declared,
         )
     finally:
         timing.since("patterns", started)
