@@ -17,6 +17,7 @@
 
 import logging
 import math
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -39,6 +40,9 @@ ESCALATE_REMAINING = timedelta(hours=24)
 BATCH = 500
 # 한 번에 새로 받는 취약점 상세의 상한. 넘으면 다음 주기에 이어 받는다.
 DETAIL_LIMIT = 200
+# 취약점 상세를 동시에 받는 수. 구성요소가 많은 PyPI 신청은 상세가 수십 건이라 차례로 받으면
+# 20초 넘게 걸린다.
+DETAIL_WORKERS = 8
 RANK = {"unknown": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 ALERT_SEVERITY = {"critical": "critical", "high": "high", "medium": "medium"}
 _LABEL = {"CRITICAL": "critical", "HIGH": "high", "MODERATE": "medium", "MEDIUM": "medium",
@@ -136,18 +140,20 @@ def fetch(
         for key, ids in zip(chunk, parse_batch(response.json(), len(chunk)), strict=True):
             found[key] = ids
     details = dict(known)
-    budget = DETAIL_LIMIT
-    for ids in found.values():
-        for vuln_id in ids:
-            if vuln_id in details and details[vuln_id]["severity"] != "unknown":
-                continue
-            if budget <= 0:
-                details.setdefault(vuln_id, rate({}))
-                continue
-            budget -= 1
-            response = http.get(f"{base}/v1/vulns/{quote(vuln_id, safe='')}")
-            response.raise_for_status()
-            details[vuln_id] = rate(response.json())
+    wanted = list(dict.fromkeys(
+        v for ids in found.values() for v in ids
+        if not (v in details and details[v]["severity"] != "unknown")))
+    for vuln_id in wanted[DETAIL_LIMIT:]:
+        details.setdefault(vuln_id, rate({}))
+
+    def detail(vuln_id: str) -> dict[str, Any]:
+        response = http.get(f"{base}/v1/vulns/{quote(vuln_id, safe='')}")
+        response.raise_for_status()
+        return rate(response.json())
+
+    with ThreadPoolExecutor(max_workers=DETAIL_WORKERS) as pool:  # 하나라도 실패하면 예외가 난다
+        details.update(zip(wanted[:DETAIL_LIMIT], pool.map(detail, wanted[:DETAIL_LIMIT]),
+                           strict=True))
     return {key: {v: details[v] for v in ids} for key, ids in found.items()}
 
 
