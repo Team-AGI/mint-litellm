@@ -885,7 +885,8 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
     running = intake.get("status") in ("received", "checking")
     absent = ("검사 중입니다" if running and local else "이 검사가 생기기 전에 접수된 신청입니다"
               if local else "로컬 서버만 검사합니다")
-    absent_status = todo if running and local else Status("판별 불가", "wait")
+    pending = running and local  # 공급망 검사가 아직 결과를 내지 않은 새 신청
+    absent_status = todo if pending else Status("판별 불가", "wait")
     net = (pack or {}).get("network")
     net_text = {"none": "차단", "hosts": "허용 호스트만", "any": "제한 없음"}.get(net, "")
     paths = [f"{a['path']} ({'읽기·쓰기' if a.get('mode') == 'rw' else '읽기'})"
@@ -899,17 +900,20 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
             row("고정", Status("고정됨", "ok") if pinned else Status("미고정", "wait"),
                 " · ".join(pinned) or "커밋·묶음 지문이 없습니다"),
             row("의존성", Status("통과", "ok") if sbom_check and sbom_check["result"] == "pass"
-                else Status("판별 불가", "wait"),
+                else absent_status if pending and not sbom_check else Status("판별 불가", "wait"),
                 f"구성요소 {comps}개" if comps is not None else (
-                    f"묶음 파일 {len(files)}개" if files else "구성요소 목록 없음"),
+                    f"묶음 파일 {len(files)}개" if files else
+                    "검사 중입니다" if pending and not sbom_check else "구성요소 목록 없음"),
                 [f"묶음 파일 {len(files)}개"] if files and comps is not None else None),
             row("라이선스", Status("검토 필요", "wait") if licenses
                 else Status("통과", "ok") if src.get("license") else Status("판별 불가", "wait"),
                 f"{src.get('license') or '알 수 없음'} · 주의 {len(licenses)}건"),
             row("취약점·코드", Status("실패", "error") if bad else
                 Status("검토 필요", "wait") if any(flaws) or counts.get("vuln_high")
-                else Status("통과", "ok") if code or vuln_in else Status("판별 불가", "wait"),
-                " · ".join(f"{g} {n}" for g, n in found),
+                else Status("통과", "ok") if code or vuln_in
+                else absent_status if pending else Status("판별 불가", "wait"),
+                "검사 중입니다" if pending and not (code or vuln_in)
+                else " · ".join(f"{g} {n}" for g, n in found),
                 [f"코드 높음 {flaws[0]} · 비밀 의심 {flaws[1]} · 설정 오류 높음 이상 {flaws[2]}"]),
             row("악성 코드", Status("실패", "error") if malware.get("result") == "fail"
                 else Status("검토 필요", "wait")

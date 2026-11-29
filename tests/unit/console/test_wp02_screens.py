@@ -231,6 +231,11 @@ def test_the_source_view_counts_dependency_vulns_and_says_checking_while_running
     assert rows["악성 코드"]["status"].text == "검사 중"
     assert rows["출처 평판"]["value"] == "검사 중입니다"
     assert rows["권한·네트워크·격리"]["value"] == "네트워크 제한이 정해지지 않았습니다"
+    shape = [{"check": "exec_shape", "result": "pass", "inputs": {}}]
+    early = source_view({"source": "endpoint", "status": "checking"}, shape, None, None, False)
+    first = {r["label"]: r for r in early["rows"]}
+    assert first["취약점·코드"]["value"] == "검사 중입니다"
+    assert first["취약점·코드"]["status"].text == first["의존성"]["status"].text == "검사 중"
     low = {"check": "reputation", "result": "indeterminate", "reason_code": "REPUTATION_LOW"}
     assert shown_result(low) == "review"
     assert shown_result({**low, "reason_code": "REPUTATION_UNREACHABLE"}) == "indeterminate"
