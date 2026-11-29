@@ -1,0 +1,1 @@
+- QA 증거에 실제 GitHub 서버·터미널·Linux·Windows 실사용 시험(QA-REAL-01·02) 결함과 처리 결과를 적었다.
