@@ -873,7 +873,7 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
               for c in checks)
     licenses = code.get("license_findings") or []
     malware, rep = by.get("malware_scan") or {}, by.get("reputation") or {}
-    absent = ("이 검사가 생기기 전에 접수된 신청입니다 · 재검사하면 결과가 생깁니다"
+    absent = ("이 검사가 생기기 전에 접수된 신청입니다"
               if intake.get("source") == "endpoint" else "로컬 서버만 검사합니다")
     net = (pack or {}).get("network")
     net_text = {"none": "차단", "hosts": "허용 호스트만", "any": "제한 없음"}.get(net, "")
