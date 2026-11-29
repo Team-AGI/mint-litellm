@@ -547,6 +547,7 @@ def test_the_pack_retry_picks_up_a_pending_request_whose_pack_could_not_be_built
     svc.record_check(ctx, row, 1, "pack_build", checks.pack_build_failed("PACK_RESOLVE_FAILED"))
     job = SimpleNamespace(conn=world.conn, instance_id=INSTANCE, checkpoint=lambda: None)
     before = len(world.jobs("intake_run"))
+    _past_retry_interval(world)
     intake_jobs.local_pack_retry(job)
     assert len(world.jobs("intake_run")) == before + 1  # 승인 보류가 없어도 다시 검사한다
 
@@ -567,6 +568,38 @@ def test_the_pack_retry_also_picks_up_a_request_whose_server_failed_during_inspe
                      checks.Outcome("indeterminate", "INSPECTION_FAILED", "inspector:tools_list"))
     job = SimpleNamespace(conn=world.conn, instance_id=INSTANCE, checkpoint=lambda: None)
     before = len(world.jobs("intake_run"))
+    _past_retry_interval(world)
+    intake_jobs.local_pack_retry(job)
+    assert len(world.jobs("intake_run")) == before + 1
+
+
+def _past_retry_interval(world):
+    """마지막 검사가 재시도 간격(5분)보다 오래전에 끝난 것으로 만든다."""
+    world.conn.execute("ALTER TABLE mint.intake_checks DISABLE TRIGGER intake_checks_1_append_only")
+    world.conn.execute("UPDATE mint.intake_checks SET ran_at = ran_at - %s",
+                       (svc.RETRY_EVERY + timedelta(minutes=1),))
+    world.conn.execute("ALTER TABLE mint.intake_checks ENABLE TRIGGER intake_checks_1_append_only")
+
+
+def test_the_pack_retry_waits_the_interval_after_the_last_check(seeded):
+    # 오래 걸린 검사가 끝나자마자 주기 작업이 돌아도 바로 다시 검사하지 않는다(관리자가 결정할 틈)
+    from types import SimpleNamespace
+
+    from mint_litellm.control import intake_checks as checks
+    from mint_litellm.control import intake_jobs
+    from mint_litellm.control.context import Context
+
+    world = seeded
+    request_id = submit(world)
+    pass_the_checks(world, request_id, final="indeterminate")
+    ctx = Context(world.conn, INSTANCE, Operator(svc.SYSTEM_ACTOR, "admin", None))
+    svc.record_check(ctx, world.intake(request_id), 1, "inspection",
+                     checks.Outcome("indeterminate", "SERVER_START_FAILED", "inspector:tools_list"))
+    job = SimpleNamespace(conn=world.conn, instance_id=INSTANCE, checkpoint=lambda: None)
+    before = len(world.jobs("intake_run"))
+    intake_jobs.local_pack_retry(job)
+    assert len(world.jobs("intake_run")) == before
+    _past_retry_interval(world)
     intake_jobs.local_pack_retry(job)
     assert len(world.jobs("intake_run")) == before + 1
 
@@ -600,6 +633,7 @@ def test_an_old_start_failure_record_is_retried_and_shows_the_retry_line(seeded)
         "indeterminate", "INSPECTION_FAILED", "inspector:tools_list", old))
     assert svc.retry_state(world.conn, INSTANCE, world.intake(request_id))["n"] == 1
     job = SimpleNamespace(conn=world.conn, instance_id=INSTANCE, checkpoint=lambda: None)
+    _past_retry_interval(world)
     intake_jobs.local_pack_retry(job)
     assert f"{request_id}/repack" in [j["target_ref"] for j in world.jobs("intake_run")]
 
@@ -639,6 +673,7 @@ def test_the_pack_retry_rebuilds_the_pack_of_an_approved_request_whose_server_ca
     assert (state["n"], state["limit"]) == (1, 12) and state["next"] > state["last"]
     job = SimpleNamespace(conn=world.conn, instance_id=INSTANCE, checkpoint=lambda: None)
     before = len(world.jobs("intake_run"))
+    _past_retry_interval(world)
     intake_jobs.local_pack_retry(job)
     queued = world.jobs("intake_run")
     assert len(queued) == before + 2  # 다시 만들기 + 이전 승인에 Windows 묶음 더하기
