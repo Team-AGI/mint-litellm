@@ -1927,6 +1927,35 @@ def win_runner_caches(contract: Mapping[str, Any], home: str) -> list[str]:
     return [ntpath.normpath(join(home, rel)) for rel in WIN_RUNNER_CACHES[name]] if home else []
 
 
+# AppContainer 안의 Node는 ``fs.promises.realpath``·``realpathSync.native``
+# (GetFinalPathNameByHandle, 드라이브 이름 조회)가 접근 거부(EPERM)로 끝난다.
+# 폴더 권한과 무관해 허용 폴더 안의 파일도 같다.
+# 서버를 시작할 때 이 호출만 EPERM이면 접근 거부 없이 도는 JS 구현(``realpathSync``)으로 되돌리는
+# 파일 하나를 미리 불러온다. 격리 권한은 그대로이고 경로 해석 방법만 바뀐다.
+WIN_NODE_REALPATH = (
+    "import fs from'node:fs';const p=fs.promises,r=p.realpath,s=fs.realpathSync;"
+    "const b=e=>e&&e.code==='EPERM'&&e.syscall==='realpath';"
+    "p.realpath=async(a,o)=>{try{return await r.call(p,a,o)}"
+    "catch(e){if(b(e))return s(a,o);throw e}};"
+    "const n=s.native;s.native=(a,o)=>{try{return n(a,o)}catch(e){if(b(e))return s(a,o);throw e}};"
+    "const m=fs.realpath.native;fs.realpath.native=(a,...x)=>{const c=x.pop();"
+    "m(a,...x,(e,v)=>{if(b(e)){try{return c(null,s(a,x[0]))}catch(f){return c(f)}}c(e,v)})}"
+)
+# NODE_OPTIONS의 --import는 20.6부터다. 주 판본만 알아 20.0~20.5에서 서버가 시작되지 않을 수
+# 있으므로 21부터 넣는다(20에서는 전처럼 EPERM이 남는다).
+WIN_NODE_IMPORT_FLOOR = 21
+
+
+def win_node_options(
+    approved: Mapping[str, Any], node_major: int | None, current: str = ""
+) -> str | None:
+    """npm 서버(Node)의 NODE_OPTIONS에 realpath 되돌리기를 더한 값. 해당이 없으면 None."""
+    if approved.get("npm") is None or not node_major or node_major < WIN_NODE_IMPORT_FLOOR:
+        return None
+    flag = "--import=data:text/javascript," + urllib.parse.quote(WIN_NODE_REALPATH, safe="")
+    return f"{current} {flag}".strip()
+
+
 def win_grants(
     approved: Mapping[str, Any],
     home: str,
@@ -2650,6 +2679,9 @@ class AppContainerRun:
         self = cls()
         self.tap = tap
         self.api = _win_api()
+        options = win_node_options(approved, installed_node_version(), env.get("NODE_OPTIONS", ""))
+        if options:
+            env = {**env, "NODE_OPTIONS": options}
         ctypes, k32, adv, userenv, _types = self.api
         reconcile_appcontainers(state_dir)
         profile = "mint." + re.sub(r"[^A-Za-z0-9_-]", "_", server)[:32] + f".{os.getpid()}"

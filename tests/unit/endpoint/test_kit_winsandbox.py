@@ -634,3 +634,23 @@ def test_new_addresses_are_added_to_the_allowed_set_never_dropped():
     got = {item["ip"]: item["ports"] for item in agent.merge_allow(old, new)}
     assert got == {ALLOWED: [443, 8443], OTHER: None, DOC: None}
     assert {i["ip"] for i in agent.merge_allow(old, [])} == {ALLOWED, OTHER}
+
+
+def test_npm_servers_on_a_current_node_fall_back_when_the_native_realpath_is_denied():
+    npm = {**WIN, "npm": {"package": "x"}}
+    options = agent.win_node_options(npm, 24)
+    assert options.startswith("--import=data:text/javascript,") and " " not in options
+    body = agent.urllib.parse.unquote(options.split(",", 1)[1])
+    assert body == agent.WIN_NODE_REALPATH
+    assert "EPERM" in body and "realpathSync" in body and "promises" in body
+    assert agent.win_node_options(npm, 24, "--max-old-space-size=64").startswith(
+        "--max-old-space-size=64 --import="
+    )
+
+
+def test_other_servers_and_old_or_unknown_node_get_no_node_options():
+    npm = {**WIN, "npm": {"package": "x"}}
+    assert agent.win_node_options(WIN, 24) is None
+    assert agent.win_node_options(npm, 18) is None
+    assert agent.win_node_options(npm, 20) is None  # 20.0~20.5에는 --import가 없다
+    assert agent.win_node_options(npm, None) is None
