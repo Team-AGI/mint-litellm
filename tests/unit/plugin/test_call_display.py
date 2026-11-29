@@ -14,10 +14,16 @@ def test_secrets_and_personal_data_are_masked_and_long_values_cut():
     assert "hunter2" not in text and "AKIAABCDEFGHIJKLMNOP" not in text
     assert shown["password"] == "[MASKED]"
     assert "[MASKED:" in shown["query"]
-    assert len(shown["body"]) <= MAX_VALUE_CHARS + 1 and shown["body"].endswith("…")
+    assert shown["body"].endswith("자)")
+    assert len(shown["body"]) < MAX_VALUE_CHARS + 12
     assert shown["n"] == "3"
 
 
 def test_the_number_of_fields_is_bounded():
     shown = call_display({f"k{i}": i for i in range(MAX_FIELDS + 5)})
     assert len(shown) == MAX_FIELDS + 1 and shown["…"] == "5"
+
+
+def test_reserved_test_addresses_are_shortened_too():
+    shown = call_display({"to": "qa-person@example.com", "cc": "x@corp.example.org"})
+    assert shown["to"] == "qa***@example.com" and "qa-person" not in str(shown)

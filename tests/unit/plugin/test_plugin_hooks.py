@@ -260,7 +260,7 @@ class TestGuardrailJudgment:
             pre(runtime.guardrail, synthesized(obj, mcp_arguments=arguments))
         logged = obj.model_call_details["mcp_tool_call_metadata"]["arguments"]
         assert secret not in json.dumps(logged) and logged["n"] == 3
-        assert "[MASKED:" in logged["q"] and "[MASKED:" in logged["nested"][0]["v"]
+        assert logged["q"] == f"[{len('key ' + secret)}자]" and logged["nested"][0]["v"] == "[20자]"
         assert arguments["q"] == f"key {secret}"
 
     def test_the_error_detail_is_a_json_string(self, tmp_path, contract_snapshot):

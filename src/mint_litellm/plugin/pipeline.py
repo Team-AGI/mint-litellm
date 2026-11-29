@@ -25,7 +25,7 @@ from uuid import UUID
 from mint_litellm.compat.litellm_1_106 import HookData, ServerResolutionError
 from mint_litellm.control import links
 from mint_litellm.plugin.buffer import ConfirmationConsume, ConsumeRequest, EvidenceRecorder
-from mint_litellm.plugin.call_display import call_display
+from mint_litellm.plugin.call_display import CONFIRM_DISPLAY_CHARS, call_display, display_text
 from mint_litellm.plugin.config import PluginConfig
 from mint_litellm.plugin.list_seen import ListSeen, list_key
 from mint_litellm.plugin.obligations import (
@@ -950,9 +950,29 @@ def _degrade_on_outage(run: _Run) -> PolicyStageResult:
         return policy  # type: ignore[return-value]
     run.policy_degraded = True
     return PolicyStageResult(
-        [(Stage.POLICY, StageResult.passed())], False, PolicyDecision.ALLOW, (), (),
+        [(Stage.POLICY, StageResult.passed())], False, PolicyDecision.ALLOW, (),
+        _local_confirmation(run),
         version.id if version else None, version.bundle_sha256 if version else None,
     )
+
+
+def _local_confirmation(run: _Run) -> tuple[Any, ...]:
+    """정책 엔진이 없어도 승인 조건의 본인 확인 의무는 지킨다(Rego ``confirmation_obligations``와
+    같은 조건: 승인의 ``require_user_confirmation.tools``에 호출 도구가 있을 때)."""
+    conditions = run.selected.conditions if run.selected is not None else None
+    wanted = (conditions.get("require_user_confirmation")
+              if isinstance(conditions, Mapping) else None)
+    tools = wanted.get("tools") if isinstance(wanted, Mapping) else None
+    purpose = wanted.get("purpose") if isinstance(wanted, Mapping) else None
+    if not (isinstance(tools, list) and run.req.hook.tool_name in tools
+            and isinstance(purpose, str) and purpose.strip()):
+        return ()
+    fields = wanted.get("display_fields") or []
+    try:
+        return (RequireUserConfirmation(
+            purpose=purpose[:128], display_fields=tuple(str(f) for f in fields if f)),)
+    except ValueError:  # 형식이 어긋난 조건(Rego도 의무를 내지 않는다)
+        return ()
 
 
 async def policy_stage(
@@ -1218,10 +1238,13 @@ def match_confirmation(
 def confirmation_display(
     arguments: Mapping[str, Any], fields: Sequence[str]
 ) -> dict[str, Any]:
+    """본인 확인 화면에 남길 인자: 비밀·개인정보는 가리고 긴 값은 줄인다(저장되는 기록이다)."""
     if not fields:
         return {"keys": sorted(arguments), "sizes": _argument_sizes(arguments)}
     return {
-        name: (value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))[:256]
+        name: display_text(
+            value if isinstance(value, str) else json.dumps(value, ensure_ascii=False),
+            CONFIRM_DISPLAY_CHARS)
         for name in fields if name in arguments for value in (arguments[name],)
     }
 

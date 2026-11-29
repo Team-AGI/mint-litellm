@@ -37,7 +37,6 @@ from mint_litellm.plugin.approval_hold import hold_if_confirmation_pending, hold
 from mint_litellm.plugin.code_exec import code_execution
 from mint_litellm.plugin.logger import MintLogger, internal_block
 from mint_litellm.plugin.output_guardrail import MintOutputGuardrail
-from mint_litellm.plugin.policy.sensitive_scan import mask_text
 from mint_litellm.plugin.provider_mcp import external_mcp, is_realtime
 from mint_litellm.plugin.selfcheck import (
     PluginRuntime,
@@ -52,6 +51,11 @@ log = logging.getLogger("mint_litellm.guardrail")
 
 _TOOL_EVENTS = frozenset({"pre_call", "pre_mcp_call", "post_mcp_call"})
 
+
+
+def logged_length(text: str) -> str:
+    """지출 기록에 남기는 인자 값: 길이만."""
+    return f"[{len(text)}자]"
 
 def _should_run_guardrail(self: Any, data: Any, event_type: Any) -> bool:
     """도구 호출과 모델 요청 사전 이벤트에서는 키·팀 metadata와 요청 본문에 관계없이 항상 돈다."""
@@ -207,9 +211,10 @@ class MintGuardrail(CustomGuardrail):
         allowed = False
         timing = StageClock() if timed else OFF
         began = guardrail_log.clock()
-        # 허용·차단과 상관없이 지출 기록에 남을 인자 사본의 비밀값을 가린다.
+        # 허용·차단과 상관없이 지출 기록에 남을 인자 사본은 값 대신 길이만 남긴다(본문·토큰·
+        # 개인정보가 감사 기록에 남지 않게. 인자 이름과 호출 식별자로 추적은 그대로 된다).
         with contextlib.suppress(Exception):
-            compat.mask_logged_mcp_arguments(data.get("litellm_logging_obj"), mask_text)
+            compat.mask_logged_mcp_arguments(data.get("litellm_logging_obj"), logged_length)
         try:
             try:
                 outcome = await self._runtime.judge_call(data, user_api_key_dict, timing)
