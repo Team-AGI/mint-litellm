@@ -20,6 +20,6 @@ RUN python -m venv /opt/guarddog && /opt/guarddog/bin/pip install --no-cache-dir
 RUN mkdir -p /scan /packs /trivy-cache && chown 65532:65532 /scan /trivy-cache
 COPY scan.py /opt/mint/scan.py
 COPY semgrep-mcp.yml gitleaks.toml /opt/mint/rules/
-ENV HOME=/tmp XDG_CACHE_HOME=/tmp
+ENV HOME=/tmp XDG_CACHE_HOME=/tmp GUARDDOG_TOP_PACKAGES_CACHE_LOCATION=/tmp/guarddog-cache
 USER 65532:65532
 CMD ["python", "/opt/mint/scan.py"]

@@ -240,6 +240,8 @@ CHECK = {
     "malware_scan": "악성 코드 탐지",
     "reputation": "출처 평판",
 }
+# 이전 판본이 거부 사유 대신 남긴 내부 표지(입력한 사유가 저장되지 않던 기록)
+DECISION_REASON = {"operator_rejected": "관리자가 거부했습니다(사유가 기록되지 않은 이전 거부)"}
 REPUTATION_SIGNAL = {
     "NEW_PACKAGE": "첫 발행 30일 이내",
     "DEPRECATED_VERSION": "폐기 표시된 판본",
@@ -337,6 +339,7 @@ CHECK_REASON = {
     "REAPPROVAL_PENDING": "재승인 계획이 진행 중",
     "SERVER_START_FAILED": "서버가 시작되지 않습니다",
     "SERVER_DEPS_MISMATCH": "서버가 시작되지 않습니다(의존 라이브러리 판본 불일치)",
+    "SERVER_PROGRAM_MISSING": "서버가 시작되지 않습니다(필요한 프로그램이 검사 환경에 없음)",
     "INSPECTION_FAILED": "검사 중 서버가 실패함",
     "INSPECTION_INCOMPLETE": "도구 목록을 끝까지 받지 못함",
     "INSPECTION_UNAVAILABLE": "검사기가 응답하지 않음",
@@ -916,6 +919,8 @@ def litellm_missing(info: dict | None) -> str:
 
 
 _LIBRARY_ERROR = re.compile(r"ImportError|ModuleNotFoundError|cannot import name")
+_PROGRAM_MISSING = re.compile(
+    r"Bad git executable|executable not found|No such file or directory: '")
 
 
 def scan_summary(check: dict) -> str:
@@ -964,7 +969,8 @@ def check_reason(check: dict) -> str:
     started = isinstance(detail, dict) and detail.get("stage") == "start"
     if started and check.get("result") != "pass":
         tail = detail.get("stderr_tail") or ""
-        code = "SERVER_DEPS_MISMATCH" if _LIBRARY_ERROR.search(tail) else "SERVER_START_FAILED"
+        code = ("SERVER_PROGRAM_MISSING" if _PROGRAM_MISSING.search(tail) else
+                "SERVER_DEPS_MISMATCH" if _LIBRARY_ERROR.search(tail) else "SERVER_START_FAILED")
         return CHECK_REASON[code]
     summary, reason = scan_summary(check), pick(CHECK_REASON, check["reason_code"])
     if summary:

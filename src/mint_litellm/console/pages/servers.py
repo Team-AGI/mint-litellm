@@ -613,6 +613,9 @@ INTAKE_TABS = (
 PACK_TAB = ("pack", "실행 묶음")
 
 
+REVIEW_REASONS = frozenset({"REPUTATION_LOW", "MALWARE_SUSPECTED"})
+
+
 def shown_result(check: dict) -> str:
     """화면에 보이는 검사 결과. 코드 검사의 위험 발견은 「검토 필요」다(상태 계산은 원래 값)."""
     if check_na(check):
@@ -621,6 +624,8 @@ def shown_result(check: dict) -> str:
     if check.get("check") == "code_scan" and check["result"] == "pass" and (
             source_scan.review_needed(inputs)):
         return "review"
+    if check["result"] == "indeterminate" and check.get("reason_code") in REVIEW_REASONS:
+        return "review"  # 평판·악성 의심은 조회 실패(판별 불가)와 다르다
     return check["result"]
 
 
@@ -864,7 +869,10 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
     comps = sbom.get("components")
     files = (pack or {}).get("files") or []
     sbom_check = by.get("sbom")
-    counts = vuln_in if "vuln_critical" in vuln_in else code
+    levels = ("critical", "high", "medium", "low")
+    # 의존성 취약점(OSV) 건수가 있으면 그것을, 없으면 소스 검사(Trivy) 건수를 보인다
+    counts = ({f"vuln_{k}": vuln_in.get(k, 0) for k in levels}
+              if any(k in vuln_in for k in levels) else code)
     found = [(g, counts.get(f"vuln_{k}", 0)) for k, g in (
         ("critical", "심각"), ("high", "높음"), ("medium", "보통"), ("low", "낮음"))]
     flaws = (code.get("code_high", 0), code.get("secrets", 0),
@@ -873,8 +881,11 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
               for c in checks)
     licenses = code.get("license_findings") or []
     malware, rep = by.get("malware_scan") or {}, by.get("reputation") or {}
-    absent = ("이 검사가 생기기 전에 접수된 신청입니다"
-              if intake.get("source") == "endpoint" else "로컬 서버만 검사합니다")
+    local = intake.get("source") == "endpoint"
+    running = intake.get("status") in ("received", "checking")
+    absent = ("검사 중입니다" if running and local else "이 검사가 생기기 전에 접수된 신청입니다"
+              if local else "로컬 서버만 검사합니다")
+    absent_status = todo if running and local else Status("판별 불가", "wait")
     net = (pack or {}).get("network")
     net_text = {"none": "차단", "hosts": "허용 호스트만", "any": "제한 없음"}.get(net, "")
     paths = [f"{a['path']} ({'읽기·쓰기' if a.get('mode') == 'rw' else '읽기'})"
@@ -904,15 +915,16 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
                 else Status("검토 필요", "wait")
                 if malware.get("reason_code") == "MALWARE_SUSPECTED"
                 else Status("통과", "ok") if malware.get("result") == "pass"
-                else Status("판별 불가", "wait"),
+                else Status("판별 불가", "wait") if malware else absent_status,
                 labels.check_reason(malware) if malware else absent),
             row("출처 평판", Status("통과", "ok") if rep.get("result") == "pass"
                 else Status("검토 필요", "wait") if rep.get("reason_code") == "REPUTATION_LOW"
-                else Status("판별 불가", "wait"),
+                else Status("판별 불가", "wait") if rep else absent_status,
                 labels.check_reason(rep) if rep else absent),
             row("권한·네트워크·격리", Status("넓음", "wait") if net == "any"
-                else Status("최소", "ok") if net else Status("판별 불가", "wait"),
-                f"네트워크 {net_text}" if net_text else "실행 묶음 없음(원격 서버)",
+                else Status("최소", "ok") if net_text else Status("판별 불가", "wait"),
+                f"네트워크 {net_text}" if net_text else
+                "네트워크 제한이 정해지지 않았습니다" if local else "실행 묶음 없음(원격 서버)",
                 [x for x in (("파일 " + ", ".join(paths)) if paths else "",
                              ("환경 변수 " + ", ".join(env)) if env else "") if x],
                 "#decision" if pack and pack.get("ready") else None),
@@ -1019,7 +1031,8 @@ def intake_page(
     answered = approved and usage_reader.has_response(  # 성공 응답이 돌아온 호출만
         actor.conn, actor.instance, intake["server_id"])
     refused = next((t for t in seen if t["blocked"]), None)
-    failure = ("discovered", why) if lost else None
+    # npm은 PC가 처음 띄울 때 도구를 받는다: 그 전까지는 실패가 아니라 다음 단계 대기다
+    failure = ("discovered", why) if lost and not first_run else None
     if refused and not answered and not lost:
         failure = ("first_response", labels.outcome_reason(refused.get("reason")))
     delivery = delivery_progress(

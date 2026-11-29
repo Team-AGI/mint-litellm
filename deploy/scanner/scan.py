@@ -11,6 +11,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -241,6 +242,9 @@ def _dependencies(root: Path, work: Path) -> dict:
 
 GUARDDOG = "/opt/guarddog/bin/guarddog"
 GUARDDOG_TIMEOUT = 120
+# GuardDog는 인기 패키지 목록(타이포스쿼팅 판정)을 새로 받으면 이 폴더에 쓴다. 읽기 전용 이미지라
+# 시작 때 기본 목록을 쓰기 가능한 곳으로 복사해 둔다(받기에 실패해도 기본 목록으로 판정한다).
+GUARDDOG_CACHE = Path(os.environ.get("GUARDDOG_TOP_PACKAGES_CACHE_LOCATION", "/tmp/guarddog-cache"))
 _WHEEL_NAME = re.compile(r"(?P<name>[A-Za-z0-9_.]+)-(?P<version>[A-Za-z0-9_.!+]+)-.+\.whl")
 _TEST_FILE = re.compile(r"(^|/)(__tests__|tests?|spec|__mocks__)/|\.(test|spec)\.[cm]?[jt]sx?:|"
                         r"(^|/)test_[^/]*\.py:|_test\.py:")
@@ -286,13 +290,31 @@ def malware(root: Path, request: dict) -> dict:
         target = ["pypi", "scan", match["name"], "--version", match["version"]]
     else:
         target = ["npm" if (root / "package.json").is_file() else "pypi", "scan", str(root)]
+    done = None
     try:
         done = subprocess.run([GUARDDOG, *target, "--output-format", "json"],
                               capture_output=True, text=True, timeout=GUARDDOG_TIMEOUT,
                               check=False)
-        return guarddog_summary(json.loads(done.stdout or "{}"))
+        out = done.stdout or ""
+        return guarddog_summary(json.loads(out[out.find("{"):] if "{" in out else "{}"))
     except (ScanError, OSError, ValueError, subprocess.TimeoutExpired):
-        return {"status": "error", "reason": "MALWARE_SCAN_FAILED"}
+        tail = ((done.stderr or "").strip().splitlines() or [""])[-1] if done else ""
+        return {"status": "error", "reason": "MALWARE_SCAN_FAILED", "detail": tail[:200]}
+
+
+def prepare_guarddog() -> None:
+    """GuardDog 기본 인기 패키지 목록을 쓰기 가능한 캐시 폴더로 복사한다(이미 있으면 그대로)."""
+    bundled = next(Path("/opt/guarddog/lib").glob(
+        "python3*/site-packages/guarddog/analyzer/metadata/resources"), None)
+    if bundled is None:
+        return
+    try:
+        GUARDDOG_CACHE.mkdir(parents=True, exist_ok=True)
+        for item in bundled.glob("*.json"):
+            if not (GUARDDOG_CACHE / item.name).exists():
+                shutil.copyfile(item, GUARDDOG_CACHE / item.name)
+    except OSError:
+        pass
 
 
 def handle(request: dict) -> dict:
@@ -331,6 +353,7 @@ def beat() -> None:
 
 
 def main() -> None:
+    prepare_guarddog()
     threading.Thread(target=beat, daemon=True).start()
     while True:
         for folder in sorted(REQUESTS.glob("*")):

@@ -88,3 +88,6 @@ def test_old_start_failure_traceback_gets_korean_reason():
     assert "의존 라이브러리" in labels.check_reason(check)
     check["inputs"]["detail"]["stderr_tail"] = "boom"
     assert labels.check_reason(check) == labels.CHECK_REASON["SERVER_START_FAILED"]
+    check["inputs"]["detail"]["stderr_tail"] = (
+        "ImportError: Failed to initialize: Bad git executable. export GIT_PYTHON_REFRESH=quiet")
+    assert labels.check_reason(check) == labels.CHECK_REASON["SERVER_PROGRAM_MISSING"]

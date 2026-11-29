@@ -217,3 +217,20 @@ def test_malware_and_reputation_results_read_in_korean_on_both_tabs(world):
     assert "Scorecard 3.9 · 별 1,302" in html and "폐기 표시된 판본" in html
     assert "약한 항목: 유지 관리" in html and "threat-" not in html and "DEPRECATED" not in html
     assert html.count("검토 필요") >= 2
+
+
+def test_the_source_view_counts_dependency_vulns_and_says_checking_while_running():
+    from mint_litellm.console.pages.servers import shown_result, source_view
+
+    checks = [{"check": "dependency_vulns", "result": "fail",
+               "reason_code": "CRITICAL_VULNERABILITY",
+               "inputs": {"critical": 6, "high": 31, "medium": 0, "low": 0}}]
+    view = source_view({"source": "endpoint", "status": "checking"}, checks, None, None, False)
+    rows = {r["label"]: r for r in view["rows"]}
+    assert rows["취약점·코드"]["value"] == "심각 6 · 높음 31 · 보통 0 · 낮음 0"
+    assert rows["악성 코드"]["status"].text == "검사 중"
+    assert rows["출처 평판"]["value"] == "검사 중입니다"
+    assert rows["권한·네트워크·격리"]["value"] == "네트워크 제한이 정해지지 않았습니다"
+    low = {"check": "reputation", "result": "indeterminate", "reason_code": "REPUTATION_LOW"}
+    assert shown_result(low) == "review"
+    assert shown_result({**low, "reason_code": "REPUTATION_UNREACHABLE"}) == "indeterminate"
