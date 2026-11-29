@@ -1031,7 +1031,12 @@ def intake_page(
     why = labels.pick(labels.CHECK_REASON, bad["reason_code"]) if bad else ""
     lost = bad and not tools and not seen
     first_run = bool(bad) and bad["reason_code"] == "INSPECT_ON_FIRST_RUN"
-    cause = f"검사로 도구 목록을 받지 못했습니다 · {why}" if lost and not first_run else None
+    decided = intake["status"] == "decided"
+    # 결정한 뒤에는 원인 상자를 두지 않는다(적용 단계가 진행 상황을 보인다)
+    cause = (f"검사로 도구 목록을 받지 못했습니다 · {why}"
+             if lost and not first_run and not decided else None)
+    auth_needed = any(c["check"] == "connection" and c.get("reason_code") == "CREDENTIALS_REQUIRED"
+                      for c in checks)
     answered = approved and usage_reader.has_response(  # 성공 응답이 돌아온 호출만
         actor.conn, actor.instance, intake["server_id"])
     refused = next((t for t in seen if t["blocked"]), None)
@@ -1111,6 +1116,7 @@ def intake_page(
         "progress": intake_progress(intake, lacking, checks, hold is not None, cause is not None,
                                  len(seen)),
         "cause": cause,
+        "auth_needed": auth_needed,
         "first_run": first_run,
         "retry": intake_service.retry_state(actor.conn, actor.instance, intake),
         "job_error": intake_job_error(actor.conn, actor.instance, intake),

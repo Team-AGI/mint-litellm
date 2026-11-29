@@ -265,9 +265,9 @@ def load_contract(path: str, server: str) -> dict[str, Any]:
         with open(os.path.expanduser(path), encoding="utf-8") as handle:
             entry = (json.load(handle).get("servers") or {}).get(server)
     except (OSError, ValueError) as exc:
-        raise Refuse("approved server list cannot be read") from exc
+        raise Refuse("승인된 서버 목록을 읽지 못했습니다") from exc
     if not isinstance(entry, dict) or not isinstance(entry.get("executable"), str):
-        raise Refuse(f"server {server} is not an approved local server")
+        raise Refuse(f"{server}: 이 PC에 승인된 로컬 서버가 아닙니다")
     return entry
 
 
@@ -689,7 +689,7 @@ def ask_decision(
     if answer["decision"] == "deny":
         error = answer.get("error") if isinstance(answer.get("error"), dict) else {}
         code = error.get("code", "denied")
-        message = f"blocked by MINT: {code} reference={answer.get('reference')}"
+        message = f"MINT 참조: {code} · {answer.get('reference')}"
         if error.get("approval_requested") is True:
             message += " approval_requested=true"
             if on_pending is not None:
@@ -1106,9 +1106,9 @@ def verify_launch(approved: Mapping[str, Any], fd: int) -> None:
     """열어 둔 실행 파일과 스크립트가 승인된 계약과 같지 않으면 ``Refuse``."""
     seen = observed_contract(approved, fd)
     if seen["executable_sha256"] != approved.get("executable_sha256"):
-        raise Refuse("server executable differs from the approved contract")
+        raise Refuse("서버 실행 파일이 승인된 계약과 다릅니다")
     if seen.get("script_sha256") != approved.get("script_sha256"):
-        raise Refuse("server script differs from the approved contract")
+        raise Refuse("서버 스크립트가 승인된 계약과 다릅니다")
 
 
 # --- 실행 묶음(pack) 서버 -------------------------------------------------------------------
@@ -1245,12 +1245,12 @@ def verify_pack(
             ready = json.load(handle)
         seen = ready_state(folder, managed)
     except (OSError, ValueError) as exc:
-        raise Refuse("pack is not prepared on this machine; run `mint get`") from exc
+        raise Refuse("이 PC에 실행 묶음이 준비되지 않았습니다(mint get으로 받습니다)") from exc
     if (
         not isinstance(ready, dict) or ready.get("pack_sha256") != digest
         or ready.get("files") != seen or ready.get("content_sha256") != content_digest(seen)
     ):
-        raise Refuse("prepared pack differs from the approved pack")
+        raise Refuse("준비된 실행 묶음이 승인된 묶음과 다릅니다")
     try:
         with open(permits_path, encoding="utf-8") as handle:
             permit = (json.load(handle).get("permits") or {}).get(server) or {}
@@ -3481,7 +3481,8 @@ def spawn_and_relay(
     code = child.wait()
     if errors is not None:
         errors.join(2)
-        if code != 0 and not tap.listed:
+        # 신호로 끝난 것(음수: 하네스가 세션을 닫으며 끈 경우)은 시작 실패가 아니다
+        if code > 0 and not tap.listed:
             tap.fail(start_failure_reason(bytes(tail), code))
     return code
 

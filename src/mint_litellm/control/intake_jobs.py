@@ -703,6 +703,10 @@ def local_pack_retry(job: JobContext) -> None:
         job.conn,
         "SELECT i.id, (i.status = 'decided') AS approved FROM mint.intakes i"
         " WHERE i.instance_id = %s AND i.source = 'endpoint'"
+        # 관리자가 PC 검사를 요청해 둔 신청은 자동 재검사가 그 요청을 덮지 않게 건너뛴다
+        " AND NOT EXISTS (SELECT 1 FROM mint.endpoint_inspections e"
+        " WHERE e.instance_id = i.instance_id AND e.intake_id = i.id"
+        " AND e.status IN ('issued', 'consumed'))"
         " AND ((i.status IN ('indeterminate', 'failed', 'passed') AND ((NOT EXISTS ("
         " SELECT 1 FROM mint.deployment_contracts d WHERE d.instance_id = i.instance_id"
         " AND d.server_id = i.server_id AND d.status = 'candidate'"

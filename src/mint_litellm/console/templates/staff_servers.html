@@ -79,7 +79,7 @@
 <dl class="detail">
   <dt>조직</dt><dd>{{ selected.org_name }}</dd>
   <dt>전송</dt><dd>{{ L.pick(L.TRANSPORT, selected.transport) if selected.transport else '—' }}</dd>
-  <dt>인증</dt><dd>{{ L.pick(L.AUTH_TYPE, selected.auth_type) if selected.auth_type else '—' }}</dd>
+  <dt>인증</dt><dd>{% if selected.needs_auth %}필요 · 관리자가 이 서버의 인증(로그인·토큰)을 설정해야 쓸 수 있습니다{% else %}{{ L.pick(L.AUTH_TYPE, selected.auth_type) if selected.auth_type else '—' }}{% endif %}</dd>
   <dt>상태</dt><dd>{% if selected.phase == 'ready' %}사용 가능{{ (' · 도구 발견 ' ~ (selected.seen | when)) if selected.seen else '' }}{% elif selected.phase == 'stopped' %}사용 그만둠{% else %}{{ selected.phase_note }}{% endif %}</dd>
   <dt>도구</dt><dd>{{ '모든 도구' if '*' in selected.tools else ((selected.tools | join) or '—') }}</dd>
   <dt>승인 만료</dt><dd>{{ selected.valid_until | when if selected.valid_until and selected.valid_until.year < 2900 else '기한 없음' }}</dd>
@@ -111,7 +111,7 @@
 </tr>{% endfor %}
 </tbody></table>
 {% endif %}
-{% if selected.state == 'free' and not selected.stopped %}<p class="muted">이 서버는 동의 없이 쓸 수 있습니다.</p>
+{% if selected.state == 'free' and not selected.stopped and not selected.needs_auth %}<p class="muted">이 서버는 동의 없이 쓸 수 있습니다.</p>
 {% elif selected.can_consent and not selected.stopped %}
 <h3>동의 등록</h3>
 <form method="post" action="/staff/consents" class="form">

@@ -908,6 +908,9 @@ def make_router(
             asks = []
         return {
             "user": who.principal_id if who.principal_type == "user" else None,
+            # 화면에 보일 사람 이름(키의 메일 주소). 없으면 단말이 「직원 계정」으로 보인다.
+            "user_email": email if isinstance(email := getattr(auth, "user_email", None), str)
+            else None,
             "servers": [
                 {"server_id": r["server_id"], "pack_sha256": r["pack_sha256"],
                  "permit_until": _iso(r["permit_until"]), "status": "approved",

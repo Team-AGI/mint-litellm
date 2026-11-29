@@ -315,9 +315,10 @@ document.addEventListener("change", function (event) {
 // 긴 칸: 표 칸·상세 값의 글이 길면 3줄로 접고 눌러서 펼친다(단추·입력·펼침이 든 칸은 그대로 둔다)
 var LONG_TEXT = 160;
 function clampLong(root) {
-  (root || document).querySelectorAll("td:not([data-long-seen]), dl.detail dd:not([data-long-seen])").forEach(function (cell) {
+  (root || document).querySelectorAll("td:not([data-long-seen]), dl.detail dd:not([data-long-seen]), [data-clamp]:not([data-long-seen])").forEach(function (cell) {
     cell.setAttribute("data-long-seen", "");
-    if (cell.querySelector("button, a, input, select, textarea, details, form, pre, table, .badge")) return;
+    // 단추·펼침이 든 칸은 칸 대신 그 안의 글(data-clamp)만 접는다
+    if (!cell.hasAttribute("data-clamp") && cell.querySelector("button, a, input, select, textarea, details, form, pre, table, .badge, [data-clamp]")) return;
     if ((cell.textContent || "").trim().length <= LONG_TEXT) return;
     var box = document.createElement("div");
     box.className = "clamp";

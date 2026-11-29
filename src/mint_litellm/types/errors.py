@@ -21,23 +21,20 @@ APPROVAL_RETRY_AFTER = 30
 TRANSIENT_RETRY_AFTER = 5
 APPROVAL_GUIDANCE = (
     "[승인 대기] 승인 대기 중입니다. 승인되면 같은 호출을 다시 하십시오"
-    f"(약 {APPROVAL_RETRY_AFTER}초 뒤 재시도). "
-    "Approval pending: retry the same call after approval."
+    f"(약 {APPROVAL_RETRY_AFTER}초 뒤 재시도)."
 )
 TRANSIENT_GUIDANCE = (
     "[일시 오류] 정책 거부가 아닙니다. "
-    f"잠시 뒤(약 {TRANSIENT_RETRY_AFTER}초) 같은 호출을 다시 하십시오. "
-    "Temporary error: retry shortly."
+    f"잠시 뒤(약 {TRANSIENT_RETRY_AFTER}초) 같은 호출을 다시 하십시오."
 )
 BLOCKED_GUIDANCE = (
     "정책상 차단되었으니 같은 호출을 재시도하지 마십시오. 해결: 직원 화면 「내 MCP 서버」에서 "
-    "권한을 요청하거나 관리자에게 문의하십시오. Blocked by policy: do not retry the same call."
+    "권한을 요청하거나 관리자에게 문의하십시오."
 )
 # 관리자의 사후 차단: 명시 거부라 재시도 안내를 싣지 않는다. 해제는 권한 요청으로 받는다.
 ADMIN_BLOCK_GUIDANCE = (
     "[막힘] 관리자가 막은 도구입니다. 해결: 직원 화면 「내 MCP 서버」에서 권한을 요청하십시오"
-    "(터미널: mint request access <서버> <도구>). 해제되기 전에는 같은 호출을 재시도하지 마십시오. "
-    "Blocked by an administrator: do not retry until unblocked."
+    "(터미널: mint request access <서버> <도구>). 해제되기 전에는 같은 호출을 재시도하지 마십시오."
 )
 # 사용자 본인 확인이 필요한 호출. 확인 링크를 연 사람이 본인일 때만 확인된다.
 CONFIRMATION_GUIDANCE = (
@@ -236,8 +233,7 @@ def error_for_reason(
         Reason.POLICY_DETECT: (
             f"[막힘] 정책 위반({name or '정책 탐지'})으로 막혔습니다. "
             "호출 인자를 승인된 범위에 맞게 고쳐 다시 요청하거나 관리자에게 승인 범위를 "
-            "문의하십시오. 같은 인자로는 재시도하지 마십시오. "
-            "Blocked by policy: do not retry the same call."
+            "문의하십시오. 같은 인자로는 재시도하지 마십시오."
         ),
         Reason.DENIED: ADMIN_BLOCK_GUIDANCE,
         Reason.CALL_APPROVAL_DENIED: DENIAL_GUIDANCE,
@@ -245,7 +241,7 @@ def error_for_reason(
         Reason.CONFIRMATION_STALE: CONFIRMATION_GUIDANCE,
         Reason.GLOBAL_HALT: (
             "[막힘] 관리자가 전역 정지를 걸었습니다. 해제되면 자동으로 다시 됩니다. 같은 호출을 "
-            "되풀이하지 마십시오. Halted by an administrator: do not retry."
+            "되풀이하지 마십시오."
         ),
         Reason.MASTER_KEY_FORBIDDEN: (
             "[막힘] 마스터 키로 도구를 호출할 수 없습니다. 관리자에게 "

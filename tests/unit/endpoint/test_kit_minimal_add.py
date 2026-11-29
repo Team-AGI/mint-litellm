@@ -263,3 +263,14 @@ def test_a_long_error_is_wrapped_inside_the_box_not_cut():
     assert all(kit_module.cell_width(line) <= 60 for line in screen)
     text = "".join(line.strip("│ ") for line in screen)
     assert "실행이름`으로" in text and "신청하십시오" in text
+
+
+def test_options_after_the_name_still_let_the_command_follow_double_dash():
+    argv = ["server", "add", "fetch", "--purpose", "웹 읽기", "--", "uvx", "mcp-server-fetch==1",
+            "--x"]
+    head, after = kit_module.split_add_command(argv)
+    assert head == ["server", "add", "fetch", "--purpose", "웹 읽기"]
+    assert after == ["uvx", "mcp-server-fetch==1", "--x"]
+    assert kit_module.split_add_command(["app", "run", "a", "--", "python", "x.py"])[1] == []
+    args, extra = kit_module.build_parser().parse_known_args(head)
+    assert not extra and args.name == "fetch"

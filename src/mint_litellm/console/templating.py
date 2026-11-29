@@ -1,6 +1,7 @@
 """Jinja2 환경과 화면 공통 맥락(메뉴, 표시 시각, 상태 표시)."""
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
+from markupsafe import Markup, escape
 
 from mint_litellm.console import labels, setup_state
 from mint_litellm.console.cookies import DEFAULT_PASSWORD, read_cookie
@@ -145,9 +147,14 @@ def to_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def wbr(value: Any) -> Markup:
+    """경로·식별자는 「/」 「_」 「.」 「-」 뒤에서 줄을 바꾸게 한다(글자 중간에서 끊기지 않게)."""
+    return Markup(re.sub(r"([/_.\-])", r"\1<wbr>", str(escape(value))))
+
+
 templates.env.filters.update(
     span=span, when=when, blank=blank, join=join, to_json=to_json, clip=clip, yes_no=yes_no,
-    masked=masked, tool_names=tool_names,
+    masked=masked, tool_names=tool_names, wbr=wbr,
     who=labels.actor, who_short=labels.actor_short, countdown=countdown,
 )
 templates.env.globals.update(can=can)
