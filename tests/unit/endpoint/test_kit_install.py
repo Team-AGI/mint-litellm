@@ -218,11 +218,12 @@ def test_a_foreign_codex_requirements_file_is_reported_and_left_alone(tmp_path, 
     state = kit.install()
     path = tmp_path / "root/etc/codex/requirements.toml"
     assert not [p for p in kit.check(state)[1] if "Codex 관리 파일" in p]
-    path.write_text("# other product\n", encoding="utf-8")
+    other = '# other product\n[mcp_servers."other-tool"]\nidentity = { command = "x" }\n'
+    path.write_text(other, encoding="utf-8")
     problems = kit.check(state)[1]
     assert any("다른 관리 도구가 Codex 관리 파일을 바꿔" in p and "requirements.toml" in p
                for p in problems)  # fmt: skip
-    assert path.read_text(encoding="utf-8") == "# other product\n"  # 덮어쓰지 않는다
+    assert path.read_text(encoding="utf-8") == other  # 덮어쓰지 않는다
     lines = "\n".join(kit_module.status_lines(kit, state))
     assert "Codex 관리 파일" in lines and "codex: 연결 실패" in lines
     assert "sha" not in lines and "backup" not in lines

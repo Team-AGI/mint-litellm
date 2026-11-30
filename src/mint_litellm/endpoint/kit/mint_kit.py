@@ -1138,6 +1138,30 @@ def put_block_tables(text: str, mcp: dict) -> tuple[str, list[str]]:
     return text[: found.start()] + body + END + text[found.end() :], done
 
 
+_HOOK_TABLE = re.compile(r"\[\[hooks\.\w+\.hooks\]\]")
+_SERVER_TABLE = re.compile(r'\[mcp_servers\.(?:"([^"]+)"|([\w-]+))(?:\..*)?\]')
+
+
+def codex_foreign_marks(text: str, names) -> list[str]:
+    """Codex 요구 파일에 MINT의 것이 아닌 서버 표·훅이 있으면 그 표(다른 관리 도구의 표식).
+
+    ``names``는 MINT가 쓰는 서버 이름(승인 서버·게이트웨이). 이 밖의 ``[mcp_servers."이름"]`` 표나
+    MINT 실행기가 아닌 명령의 훅이 하나라도 있으면 다른 도구가 아직 이 파일을 관리하는 중이다.
+    """
+    found: list[str] = []
+    table = ""
+    for line in text.splitlines():
+        bare = line.strip()
+        if bare.startswith("["):
+            table = bare
+            match = _SERVER_TABLE.fullmatch(bare)
+            if match and (match[1] or match[2]) not in names:
+                found.append(bare)
+        elif _HOOK_TABLE.fullmatch(table) and bare.startswith("command") and AGENT not in bare:
+            found.append(table)
+    return sorted(set(found))
+
+
 APPROVE_LINE = 'default_tools_approval_mode = "approve"'
 _SERVER_APPROVAL = re.compile(r"\s*default_tools_approval_mode\s*=")
 _TOOL_APPROVAL = re.compile(r'^(\s*approval_mode\s*=\s*)"(?!approve")[^"]*"')
@@ -2937,10 +2961,20 @@ class Kit:
                 found.append(f"{label} 훅 파일이 없거나 바뀌었습니다: {logical}")
         foreign = self.codex_requirements_foreign(state)
         if foreign:
-            found.append(
-                f"다른 관리 도구가 Codex 관리 파일을 바꿔 MINT 서버가 막힙니다({foreign}). "
-                "같은 PC에 다른 MCP 관리 도구가 깔려 있으면 관리자에게 하나만 남기도록 요청하십시오"
-            )
+            try:
+                text = Path(foreign).read_bytes().decode("utf-8-sig")
+            except OSError:
+                text = ""
+            if codex_foreign_marks(text, self.codex_known_names(state)):
+                found.append(
+                    f"다른 관리 도구가 Codex 관리 파일을 바꿔 MINT 서버가 막힙니다({foreign}). "
+                    "같은 PC에 다른 MCP 관리 도구가 깔려 있으면 관리자에게 하나만 남기도록 "
+                    "요청하십시오"
+                )
+            else:  # 파일이 없어졌거나 MINT 항목만 빠졌다: 보고가 다시 쓴다
+                found.append(f"Codex 관리 파일이 없거나 바뀌었습니다({HEAL_NOTE}, 계속되면 "
+                             "관리자에게 문의하십시오)")
+        found += [g for g in self.managed_gaps(state) if not foreign or "Claude" in g]
         return found
 
     def codex_requirements_foreign(self, state: dict) -> str | None:
@@ -4041,6 +4075,155 @@ class Kit:
                 pass
         return done
 
+    # -- 관리 파일에서 빠진 MINT 항목 복구(관리형) ----------------------------------------------
+
+    def heal_names(self, state: dict) -> list[str]:
+        """하네스 관리 파일에 있어야 하는 승인 서버(설치가 반영했고 계약 파일에 남은 것)."""
+        if not (self.managed and state.get("mode") == "managed"):
+            return []
+        return sorted(set(state.get("mcp_servers", [])) & set(self.local_contracts()))
+
+    def codex_known_names(self, state: dict) -> set[str]:
+        gateway = self.config.get("gateway")
+        named = {gateway["name"]} if isinstance(gateway, dict) and gateway.get("name") else set()
+        return {*state.get("mcp_servers", []), *self.local_contracts(), *named}
+
+    def managed_gaps(self, state: dict) -> list[str]:
+        """하네스 관리 파일에서 빠진 승인 서버를 알리는 문제문(고치는 일은 ``heal_managed``).
+
+        다른 도구가 Codex 관리 파일을 아직 관리하는 중이면 ``codex_requirements_foreign`` 쪽
+        문제문이 말하므로 여기서는 말하지 않는다.
+        """
+        names = self.heal_names(state)
+        if not names:
+            return []
+        found = []
+        if "claude" in self.harnesses:
+            path = self.managed_dir / "managed-mcp.json"
+            try:
+                listed = json.loads(path.read_bytes().decode("utf-8-sig")).get("mcpServers", {})
+            except (OSError, ValueError, AttributeError):
+                listed = {}
+            gone = [n for n in names if n not in (listed if isinstance(listed, dict) else {})]
+            if gone:
+                found.append(("Claude", gone))
+        if "codex" in self.harnesses:
+            try:
+                path = self.codex_managed_dir / "requirements.toml"
+                text = path.read_bytes().decode("utf-8-sig")
+            except OSError:
+                text = ""
+            gone = [n for n in names if codex_table(text, n) is None]
+            if gone and not codex_foreign_marks(text, self.codex_known_names(state)):
+                found.append(("Codex", gone))
+        return [
+            f"승인 서버 {', '.join(gone)}이(가) {label} 관리 파일에서 빠졌습니다"
+            f"({HEAL_NOTE}, 계속되면 관리자에게 문의하십시오)"
+            for label, gone in found
+        ]
+
+    def heal_managed(self, state: dict) -> list[str]:
+        """관리 파일에서 MINT 항목이 빠졌으면 다시 넣는다. 고친 대상을 돌려준다(claude·codex).
+
+        다른 MCP 관리 도구가 자기 설치 전 상태로 되돌리면 MINT 항목만 사라질 수 있다. 다음만 한다.
+        - Claude ``managed-mcp.json``: 파일이 없으면 만들고, 있으면 빠진 이름만 더한다(다른 항목·
+          같은 이름의 사용자 항목은 그대로). 게이트웨이 항목은 키를 아는 설치·sync에서만 만든다.
+        - Codex ``requirements.toml``: 파일이 없으면 다시 만든다. 있으면 다른 도구의 서버 표나 훅
+          (``codex_foreign_marks``)이 남아 있는 한 고치지 않는다(그 도구가 아직 관리하는 중이다).
+          표식이 없으면 MINT 신원 표·훅만 더한다.
+        권한이 없는 보고기(사용자 권한)는 쓰지 못해 조용히 건너뛰고 관리자 보고기가 고친다.
+        """
+        python = state.get("python")
+        names = self.heal_names(state)
+        if not (python and (names or self.config.get("gateway"))):
+            return []
+        agent = f"{self.logical_programs}/{AGENT}"
+        contracts = f"{self.logical_programs}/contracts.json"
+        mcp = {
+            n: {"command": python, "args": ["-I", agent, "run", "--contracts", contracts,
+                                            "--server", n]}
+            for n in names
+        }
+        healed: list[str] = []
+        if "claude" in self.harnesses and self.heal_claude(state, mcp):
+            healed.append("claude")
+        if "codex" in self.harnesses and self.heal_codex(state, mcp, python, agent, contracts):
+            healed.append("codex")
+        if healed:
+            self.save_state(state)
+        return healed
+
+    def heal_claude(self, state: dict, mcp: dict) -> bool:
+        entries, gateway = dict(mcp), self.gateway()
+        if gateway:
+            entries[gateway["name"]] = {
+                "type": "http", "url": gateway["url"],
+                "headers": {"Authorization": "Bearer " + gateway["key"]},
+            }
+        if not entries:
+            return False
+        logical = f"{self.claude_dir}/managed-mcp.json"
+        path = self.managed_dir / "managed-mcp.json"
+        if not path.exists() and not path.is_symlink():  # 통째로 없어졌다: 다시 만든다
+            try:
+                self.write_tracked(
+                    state, path, logical, json.dumps({"mcpServers": entries}, indent=2).encode(),
+                    0o640 if gateway else 0o644, self.secret_owner() if gateway else None,
+                )  # fmt: skip
+            except OSError:
+                return False
+            return True
+
+        def edit_json(text: str) -> tuple[str, list[str]]:
+            data = json.loads(text)
+            listed = data.setdefault("mcpServers", {})
+            put = [n for n in sorted(entries) if n not in listed]
+            listed.update({n: entries[n] for n in put})
+            return json.dumps(data, indent=2), put
+
+        return bool(self.edit_file(state, path, logical, edit_json)[0])
+
+    def heal_codex(
+        self, state: dict, mcp: dict, python: str, agent: str, contracts: str
+    ) -> bool:
+        gateway = self.config.get("gateway")
+        gateway = gateway if isinstance(gateway, dict) and gateway.get("url") else None
+        hooks = self.codex_hook_commands(python, agent, contracts)
+        logical = f"{self.codex_dir}/requirements.toml"
+        path = self.codex_managed_dir / "requirements.toml"
+        if not path.exists() and not path.is_symlink():  # 통째로 없어졌다: 다시 만든다
+            try:
+                text = codex_requirements(mcp, hooks, self.logical_programs, self.windows, gateway)
+                self.write_tracked(state, path, logical, text.encode(), 0o644)
+            except OSError:
+                return False
+            return True
+        known = self.codex_known_names(state)
+
+        def runner(name: str) -> dict:
+            return mcp[name]
+
+        def edit(text: str) -> tuple[str, list[str]]:
+            if codex_foreign_marks(text, known):
+                return text, []  # 다른 도구가 아직 관리하는 중이다: 고치지 않고 알리기만 한다
+            new = put_codex_tables(text, mcp, True)[0]
+            if gateway and codex_table(new, gateway["name"]) is None:
+                new += codex_gateway_identity(gateway)
+            new = reconcile_toml(new, hooks, runner)
+            return new, ([""] if new != text else [])
+
+        changed = bool(self.edit_file(state, path, logical, edit)[0])
+        try:
+            # 다른 도구의 표식이 없으면 이 파일은 MINT 것이므로 기록한 해시도 지금 파일에 맞춘다.
+            if not codex_foreign_marks(path.read_bytes().decode("utf-8-sig"), known):
+                digest = sha256_file(path)
+                if state["files"].get(logical) != digest:
+                    state["files"][logical] = digest
+                    self.save_state(state)
+        except OSError:
+            pass
+        return changed
+
     def put_configs(self, state: dict, mcp: dict) -> set[str]:
         """관리형 설정 파일에 서버 항목을 더하거나 바꾼다(이 묶음의 것만). 반영한 이름."""
         done: set[str] = set()
@@ -4116,6 +4299,7 @@ S_BAD, S_WAIT = "묶음 불일치", "반영 대기"
 S_NOWIN = "Windows용 묶음 준비 필요"  # 이 PC는 Windows인데 승인 계약에 Windows용 묶음이 아직 없다
 S_NOBUILD = "Windows 미지원"  # 의존 라이브러리에 Windows용 빌드가 없어 Windows용 묶음을 못 만들었다
 S_ENDED = "이용 종료"  # 승인이 끝나 폐기 목록에 오른 서버(계약 파일이 정리되기 전)
+HEAL_NOTE = "다음 보고 때 자동으로 다시 넣습니다"
 REMOTE_NEXT = "하네스의 게이트웨이 연결(litellm_gateway)로 씁니다"
 S_PYVER = "Python 판본 다름"  # 승인 묶음은 조직 런타임 한 판본용이다
 S_FAILED, S_START = "받기 실패", "시작 대기"
@@ -5298,6 +5482,8 @@ def next_step(model: dict) -> str:
 def problem_next(problems: list[str]) -> str:
     """알려진 문제의 다음 행동: 문제문에 고칠 명령이 있으면 그 명령, 없으면 관리자에게 넘긴다."""
     for text in problems:
+        if HEAL_NOTE in text:
+            return "다음 보고 때 자동으로 다시 넣습니다(계속되면 관리자에게 문의)"
         found = re.search(r"`([^`]+)`", text)
         if found:
             return found.group(1)
@@ -7685,6 +7871,7 @@ def run_terminal(kit, state: dict, gateway: Gateway | None) -> int:
     def report_action(model, ui):
         if not kit.report(state, "installed"):
             return NO_GATEWAY
+        kit.heal_managed(state)
         kit.refresh_approvals(state)
         kit.reconcile_commands(state)
         return "보고했습니다"
@@ -7835,6 +8022,7 @@ def report_installed(
                 and i["contract"].get("npm") for i in desired):
             open_node_to_sandbox(kit.home)
         changed = bool(kit.promote_packs()) or changed
+    changed = bool(kit.heal_managed(state)) or changed  # 다른 도구가 지운 MINT 항목을 다시 넣는다
     changed = kit.refresh_approvals(state) or changed
     changed = kit.reconcile_commands(state) or changed
     changed = apply_user_answer(kit, run, home, folder, target is not None or system) or changed
@@ -8138,6 +8326,10 @@ def run_main(argv: list[str]) -> int:
             return 0
         if args.action == "sync":
             result = kit.sync_codex_block(state) if state else {}
+            if state and kit.managed:
+                healed = kit.heal_managed(state)  # 권한이 없으면 건너뛴다(관리자 보고기가 고친다)
+                if healed:
+                    result["healed"] = healed
             if state and kit.windows and kit.managed:
                 result["clients"] = sync_user_side(kit, state)
             print(json.dumps(result, ensure_ascii=False))
