@@ -5213,11 +5213,12 @@ def pad(text: str, width: int) -> str:
 
 STAGE_NAMES = {
     "received": "접수", "pack": "묶음 준비", "inspect": "검사 중", "passed": "검사 통과",
-    "review": "승인 대기", "indeterminate": "판별 불가", "failed": "검사 실패", "approved": "승인",
+    "review": "판별 불가", "indeterminate": "판별 불가", "failed": "검사 실패", "approved": "승인",
     "ended": "이용 종료", "rejected": "거절",
     "withdrawn": "철회",
 }
 STAGE_FLOW = ("received", "pack", "inspect")
+NEXT_DECISION = "관리자 결정을 기다림(승인 뒤 PC 첫 실행 때 검사)"
 NEXT_TEXT = {"wait": "검사가 끝나기를 기다림", "none": "없음"}
 
 
@@ -5231,6 +5232,8 @@ def stage_path(stage: object) -> str:
 
 
 def next_text(row: dict) -> str:
+    if row.get("stage") == "review":  # 지금 할 일은 관리자 결정 대기(PC 검사는 보조 안내)
+        return NEXT_DECISION
     value = str(row.get("next") or "")
     return NEXT_TEXT.get(value, value) or "-"
 
@@ -5254,6 +5257,7 @@ def intake_label(status: object, decision: object) -> str:
     return names.get(str(status), str(status or "-"))
 
 
+NEXT_AUTO = "자동으로 반영됩니다(오래 걸리면 r 키로 다시 보고)"
 NEXT_NOWIN = "관리자에게 이 서버의 재검사를 요청하십시오(재검사가 Windows용 묶음을 만듭니다)"
 NEXT_NOBUILD = "의존 라이브러리에 Windows용 빌드가 없어 이 PC에서는 쓸 수 없습니다"
 NEXT_BY_STATE = {
@@ -5267,7 +5271,7 @@ NEXT_BY_STATE = {
     S_NOWIN: NEXT_NOWIN, S_NOBUILD: NEXT_NOBUILD,
     S_BAD: "s 키로 다시 받으십시오",
     S_ENDED: "이용이 끝났습니다. 다시 쓰려면 신청 탭에서 신청하십시오",
-    S_WAIT: "r 키로 다시 보고하십시오",
+    S_WAIT: NEXT_AUTO,
 }
 TABS = ("상태", "내 서버", "도입 신청", "내 요청")
 HELP = "1-4 탭  위/아래 선택  Enter 상세  n 신청  s 받기  c 점검  r 새로고침  o 웹  q 끝"
@@ -5815,7 +5819,7 @@ def build_model(kit, state: dict, gateway: Gateway | None) -> dict:
         "connected": me is not None,
         "user": (me or {}).get("user_email") or ("직원 계정" if (me or {}).get("user") else None),
         "key": "ok" if me is not None else "rejected" if status in (401, 403, 404) else "unknown",
-        "mode": mode, "harnesses": kit.harnesses, "server_count": len(state.get("mcp_servers", [])),
+        "mode": mode, "harnesses": kit.harnesses, "server_count": len(servers),
         "problems": problems, "servers": servers,
         "intakes": intakes, "found": found, "inspections": inspections, "now": now,
         "access_requests": access_rows(me),
@@ -7090,11 +7094,12 @@ SERVER_WORD = {S_READY: "사용 가능", S_ENDED: "이용 종료", S_FAILED: "�
                S_NOWIN: "준비 중"}  # fmt: skip
 REQUEST_WORD = {"approved": "승인됨", "ended": "이용 종료됨", "rejected": "거절됨",
                 "withdrawn": "철회됨",
-                "pack": "준비 중", "review": "승인 대기"}  # fmt: skip
+                "pack": "준비 중", "review": "판별 불가"}  # fmt: skip
 LABEL_WORD = {"승인": "승인됨", "거절": "거절됨", "철회": "철회됨"}
 CLI_NEXT = {
     S_NEED: "mint server get {name}", S_FAILED: "mint server get {name}",
-    S_BAD: "mint server get {name}", S_EXPIRED: "mint report", S_WAIT: "mint report",
+    S_BAD: "mint server get {name}", S_EXPIRED: "mint report",
+    S_WAIT: NEXT_AUTO.replace("r 키로 다시 보고", "mint report"),
     S_START: "하네스에서 서버를 시작하면 확인됩니다",
     S_WORK: "관리자 단계가 마칠 때까지 기다리십시오",
     S_NOPROG: "관리자에게 런타임 설치를 요청하십시오",
@@ -7141,7 +7146,15 @@ def request_rows(model: dict) -> list[dict]:
 
 
 def when(text: object) -> str:
-    return str(text or "")[:16].replace("T", " ")
+    """사람이 읽는 시각: 시간대가 있는 값은 이 PC의 지역 시각으로 바꾼다."""
+    raw = str(text or "")
+    try:
+        moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return raw[:16].replace("T", " ")
+    if moment.tzinfo is not None:
+        moment = moment.astimezone()
+    return moment.strftime("%Y-%m-%d %H:%M")
 
 
 def known_tools(home: Path, server: str) -> list[str]:

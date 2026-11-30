@@ -290,3 +290,43 @@ def test_help_text_lists_every_documented_noun_command():
                  "request inspect", "app new|list|remove|run|env|mcp", "config list"):  # fmt: skip
         assert line in mint_kit.HELP_TEXT
     assert re.search(r"종료 코드: 0 .* 4 정책 거부", mint_kit.HELP_TEXT)
+
+
+def test_a_finished_check_shows_the_web_word_and_the_present_next_step(world, capsys):
+    # QA-MAIN-002: 검사가 끝난 신청이 「승인 대기」로 보이고 승인 뒤 일을 안내하던 문제
+    world.gateway.me["intakes"] = [{
+        "id": "5c1d2e3f-0000", "server_id": "docs_mcp", "status": "indeterminate",
+        "decision": None, "stage": "review", "next": "승인 뒤 PC 첫 실행 때 검사",
+        "reason": None, "created_at": "2026-11-25T01:00:00Z"}]
+    code, out, _ = run(capsys, "request", "show", "5c1d")
+    assert code == 0 and "판별 불가" in out and "승인 대기" not in out
+    assert re.search(r"다음 할 일\s+관리자 결정을 기다림", out)
+    code, out, _ = run(capsys, "request", "list")
+    assert "판별 불가" in out and "승인 대기" not in out
+
+
+def test_waiting_for_the_automatic_reflection_is_not_a_report_chore():
+    # QA-MAIN-003
+    assert "자동으로 반영" in mint_kit.CLI_NEXT[mint_kit.S_WAIT]
+    assert "자동으로 반영" in mint_kit.NEXT_BY_STATE[mint_kit.S_WAIT]
+
+
+def test_times_are_shown_in_the_local_zone_but_json_keeps_the_iso_value(
+        monkeypatch, world, capsys):
+    # QA-MAIN-008: 시간대 표시 없는 UTC가 그대로 보이던 문제
+    if not hasattr(mint_kit.time, "tzset"):
+        pytest.skip("tzset 없음")
+    monkeypatch.setenv("TZ", "Asia/Seoul")
+    mint_kit.time.tzset()
+    try:
+        assert mint_kit.when("2026-11-30T07:11:00Z") == "2026-11-30 16:11"
+        assert mint_kit.when("2026-11-30T07:11:00+00:00") == "2026-11-30 16:11"
+        assert mint_kit.when("2026-11-30T07:11:00") == "2026-11-30 07:11"  # 시간대 없는 값
+        assert mint_kit.when(None) == "" and mint_kit.when("가나다") == "가나다"
+        code, out, _ = run(capsys, "request", "show", "9d8e")
+        assert "2026-11-20 10:00" in out
+        code, out, _ = run(capsys, "request", "list", "--json")
+        assert "2026-11-20T01:00:00Z" in out
+    finally:
+        monkeypatch.delenv("TZ")
+        mint_kit.time.tzset()
