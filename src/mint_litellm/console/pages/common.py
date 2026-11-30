@@ -1,5 +1,6 @@
 """화면 모듈이 함께 쓰는 보조 함수."""
 
+import uuid
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
@@ -85,3 +86,23 @@ def server_display(actor: Actor, rows: list[dict]) -> None:
         sid = row["server_id"]
         row["server_name"] = names.get(sid) or sid
         row["server_url"] = addresses.get(sid)
+
+
+def person_names(actor: Actor) -> dict[str, str]:
+    """명부의 사용자 식별자별 사람 이름(이메일). 도입 신청 목록과 같은 표시 방식이다."""
+    return {u["user_id"]: u["email"] for u in fetchall(
+        actor.conn, "SELECT user_id, email FROM mint.directory_users WHERE instance_id = %s",
+        (actor.instance,)) if u["email"]}
+
+
+def person_label(names: dict[str, str], value: str | None) -> str | None:
+    """사용자 식별자를 사람 이름으로. 명부에 없는 식별자는 「알 수 없는 사용자」로 보인다."""
+    if not value:
+        return None
+    if value in names:
+        return names[value]
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return value  # 이미 이메일·아이디 같은 사람이 읽는 값이다
+    return "알 수 없는 사용자"

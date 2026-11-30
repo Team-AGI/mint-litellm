@@ -29,6 +29,7 @@
   {% if s.status in ('approved', 'suspended') %}
   {% call m.confirm_dialog('terminate-server', '서버 폐기', '서버 폐기 — ' ~ name, '영향: 서버 1개 · 유효 승인 ' ~ active_approvals ~ '건이 철회되고 직원 PC에서 빠집니다. 되돌릴 수 없으며, 다시 쓰려면 새로 도입 신청을 받아야 합니다.', '/servers/' ~ (s.server_id | urlencode) ~ '/terminate', actor, '서버 폐기', confirm_name=s.server_id, name_label='서버 식별자 입력') %}
   <input type="hidden" name="state_version" value="{{ s.state_version }}">
+  <label>사유(선택)<textarea name="reason" maxlength="500"></textarea></label>
   <dl class="detail"><dt>즉시</dt><dd>MINT 판정이 다음 호출부터 거부하고 폐기 중으로 바뀝니다.</dd><dt>늦게</dt><dd>자격 삭제와 확인은 백그라운드 작업이 진행합니다.</dd><dt>취소 불가</dt><dd>이미 받은 결과와 파일은 남습니다.</dd></dl>
   {% endcall %}
   {% else %}<button type="button" disabled title="승인·중지 상태의 서버만 폐기합니다">서버 폐기</button> <small class="muted">승인·중지 상태의 서버만 폐기할 수 있습니다(현재 {{ L.pick(L.SERVER, s.status) }}).</small>{% endif %}

@@ -167,24 +167,31 @@ function drawChart(el) {
   });
 }
 
+// 확인 입력(이름 일치·비어 있지 않음)에 따라 같은 폼의 제출 단추를 켜고 끈다. 이벤트는 문서에서 위임해 받으므로
+// htmx 기록 복원·뒤로 가기 복원 뒤에도 다시 붙일 필요가 없고, 복원 직후에는 현재 입력값으로 상태만 맞춘다.
+function syncGuard(input) {
+  var form = input.form;
+  if (!form) return;
+  if (input.hasAttribute("data-confirm")) {
+    var go = form.querySelector("button[data-needs-confirm]");
+    if (go) go.disabled = input.value !== input.getAttribute("data-confirm");
+  } else {
+    var send = form.querySelector("button[type=submit]");
+    if (send) send.disabled = input.value.trim() === "";
+  }
+}
+function syncGuards(root) {
+  root.querySelectorAll("input[data-confirm],input[data-needs-text]").forEach(syncGuard);
+}
+document.addEventListener("input", function (event) {
+  if (event.target.matches && event.target.matches("input[data-confirm],input[data-needs-text]")) syncGuard(event.target);
+});
+document.addEventListener("htmx:historyRestore", function () { syncGuards(document); });
+window.addEventListener("pageshow", function () { syncGuards(document); });
 function initConsole(root) {
   closeSidebar();
   root.querySelectorAll("[data-chart],[data-bars]").forEach(drawChart);
-  root.querySelectorAll("input[data-confirm]").forEach(function (input) {
-    var button = input.form.querySelector("button[data-needs-confirm]");
-    function sync() {
-      button.disabled = input.value !== input.getAttribute("data-confirm");
-    }
-    input.addEventListener("input", sync);
-    sync();
-  });
-  // 입력이 비어 있으면 같은 폼의 제출 단추를 끈다.
-  root.querySelectorAll("input[data-needs-text]").forEach(function (input) {
-    var button = input.form.querySelector("button[type=submit]");
-    function sync() { button.disabled = input.value.trim() === ""; }
-    input.addEventListener("input", sync);
-    sync();
-  });
+  syncGuards(root);
   // 시간 범위 칩: 고르면 바로 조회한다(인라인 핸들러 대신).
   root.querySelectorAll("[data-autosubmit]").forEach(function (input) {
     input.addEventListener("change", function () { input.form.requestSubmit(); });
