@@ -8,12 +8,13 @@ import time
 
 import support
 from scenario import db_server, decision, delete_db_server
-from test_acceptance_core import code_of
 from test_acceptance_review import run_start
 from test_acceptance_surface import DB_SERVER_URL
 
 
-def test_registered_server_missing_from_registry_stops_start_and_unverified_blocks(world, evidence):
+def test_registered_server_missing_from_registry_stops_start_and_unverified_is_flagged(
+    world, evidence
+):
     evidence.positive_control()
     server_id = db_server("mcp_gap", DB_SERVER_URL)
     subject = world.subject((server_id,))
@@ -52,18 +53,20 @@ def test_registered_server_missing_from_registry_stops_start_and_unverified_bloc
         assert all(e["payload"]["failed"][0]["name"] == "SERVER_REGISTRY_MATCH" for e in events)
         assert len({e["payload"]["worker_id"] for e in events}) >= 1
 
-        # 중단하지 않는 설정(MINT_REQUIRED=false)에서는 점검 실패 상태로 올라와 모든 호출을 막는다.
+        # 중단하지 않는 설정(MINT_REQUIRED=false)에서는 점검 실패 상태로 올라온다. 가용성 우선이라
+        # 승인된 호출은 통과시키고 판정 사건에 집행 미확인 표시를 남긴다(docs/보장과-한계.md).
         support.compose(
             "up", "-d", "--wait", "--force-recreate", "litellm2", env={"MINT_E_REQUIRED": "false"}
         )
         mark = support.marker()
         other = world.subject(("a",))
         world.approve(other, world.prepare(other))
-        blocked = world.call(other, port=support.LITELLM_PORTS[1], mark=mark)
-        assert blocked.status == 403
-        assert blocked.code == code_of("ENFORCEMENT_UNVERIFIED"), blocked.body
-        evidence.assert_calls(mark, 0)
-        assert decision(world.events(mark)[0])[:2] == ("block", "block")
+        passed = world.call(other, port=support.LITELLM_PORTS[1], mark=mark)
+        assert passed.allowed, passed.body
+        evidence.assert_calls(mark, 1)
+        [event] = world.events(mark)
+        assert event["payload"]["enforcement_unverified"] is True
+        assert decision(event)[:2] == ("allow", "allow")
     finally:
         db_server("mcp_gap", DB_SERVER_URL, server_id)
     # 서버를 되돌려 다시 시작하면 집행 점검이 통과하고 호출이 다시 허용된다.
