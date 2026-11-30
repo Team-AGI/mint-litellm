@@ -1028,10 +1028,15 @@ def test_on_windows_npx_runs_through_node_exe_with_the_tarball_readable(tmp_path
     assert got["executable"] == str(nodejs / "node.exe")
     assert got["argv"][0] == str(nodejs / "node_modules" / "npm" / "bin" / "npx-cli.js")
     assert got["argv"][1:3] == ["-y", f"--package={os.path.join(got['_pack_dir'], 'package.tgz')}"]
-    # 격리 폴더가 아닌 사용자 npm 캐시를 써 두 번째 시작부터 빠르다(pj3 14초 -> 5.6초)
-    assert got["env"]["npm_config_cache"].endswith("npm-cache")
+    # 격리 폴더가 아닌 이 패키지 전용 캐시를 써 두 번째 시작부터 빠르다. 사용자의 공용 npm 캐시는
+    # 수만 파일이라 권한을 더하고 지울 때마다 20초 넘게 걸린다(pj3 실측).
+    assert got["env"]["npm_config_cache"] == got["_npm_cache"]
+    assert got["_npm_cache"] == got["_pack_dir"] + agent.NPM_CACHE_SUFFIX
+    assert os.path.isdir(got["_npm_cache"])
     made = []
-    pack, cache = r"C:\Users\u\.cache\mint\npm\ab", r"C:\Users\u\AppData\Local\npm-cache"
+    pack = r"C:\Users\u\.cache\mint\npm\ab"
+    cache, shared = pack + "-cache", r"C:\Users\u\AppData\Local\npm-cache"
+    got = {**got, "_npm_cache": cache}
 
     def no_cfg(path):
         raise OSError(path)
@@ -1048,6 +1053,20 @@ def test_on_windows_npx_runs_through_node_exe_with_the_tarball_readable(tmp_path
     assert (pack, "R", False) in grants
     assert cache in made  # 첫 실행 전에 캐시를 만든다(없으면 권한을 못 준다)
     assert (cache, "M", False) in grants
+    assert all(shared != g[0] for g in grants)  # 다른 서버와 나누는 공용 캐시는 주지 않는다
+
+
+def test_npm_server_with_its_own_cache_env_keeps_the_declared_cache(tmp_path):
+    nodejs = tmp_path / "nodejs"
+    (nodejs / "node_modules" / "npm" / "bin").mkdir(parents=True)
+    for name in ("npx.cmd", "node.exe", "node_modules/npm/bin/npx-cli.js"):
+        (nodejs / name).write_text("x")
+    got = agent.verify_npm(
+        {**npm_contract(), "env": {"npm_config_cache": "D:/c"}},
+        folder=str(tmp_path / "c"), node_version=lambda: None,
+        which=lambda n: str(nodejs / "npx.cmd"), download=lambda *a: b"tarball",
+    )
+    assert got["env"]["npm_config_cache"] == "D:/c" and "_npm_cache" not in got
 
 
 def test_windows_system_reporter_reopens_the_node_folder_to_appcontainers():
