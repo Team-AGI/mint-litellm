@@ -482,10 +482,11 @@ def test_evidence_database_down_leaves_one_buffer_row(world, evidence, approved,
         toxics["postgres"].enable()
 
 
-def test_evidence_commit_result_unknown_keeps_first_attempt_and_records_block_as_next(
+def test_evidence_commit_result_unknown_keeps_the_allow_and_records_one_attempt(
     world, evidence, approved, toxics
 ):
-    """커밋은 끝났지만 결과를 받지 못한 호출: 호출은 막히고 최종 집행은 다음 시도의 차단이다."""
+    """커밋은 끝났지만 결과를 받지 못한 호출: 가용성 우선이라 허용을 유지하고, 버퍼에 남긴
+    같은 사건은 복구 뒤 같은 키로 걸러져 시도 하나만 남는다(docs/보장과-한계.md)."""
     subject, _ = approved
     assert world.call(subject).allowed
     mark = "slow-" + support.marker()
@@ -504,16 +505,13 @@ def test_evidence_commit_result_unknown_keeps_first_attempt_and_records_block_as
         worker.join(90)
     assert not worker.is_alive()
     outcome = result["outcome"]
-    assert outcome.status == 403, outcome.body
-    evidence.assert_calls(mark, 0)
-    # 데이터베이스를 다시 쓰는 첫 호출이 버퍼의 다음 시도 사건을 적재한다.
+    assert outcome.allowed, outcome.body
+    evidence.assert_calls(mark, 1)
+    # 데이터베이스를 다시 쓰는 첫 호출이 버퍼를 비운다. 같은 키의 사건은 중복으로 걸러진다.
     support.wait_until(lambda: world.call(subject).allowed, 30, 1, what="recovery")
-    support.wait_until(lambda: len(world.events(mark, wait=0)) >= 2, 60, what="both attempts")
+    time.sleep(5)
     events = world.events(mark)
-    attempts = sorted((e["attempt_id"], decision(e)[1]) for e in events)
-    assert attempts[0] == (1, "allow")
-    assert attempts[-1][0] >= 2 and attempts[-1][1] == "block"
-    assert len({e["payload"]["invocation_id"] for e in events}) == 1
+    assert [(e["attempt_id"], decision(e)[1]) for e in events] == [(1, "allow")]
 
 
 def test_silent_database_does_not_hold_the_call_beyond_the_budget(

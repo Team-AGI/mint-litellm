@@ -10,6 +10,7 @@ import os
 import statistics
 import threading
 import time
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -342,7 +343,13 @@ def test_ledger_write_failure_before_allow_still_passes_and_buffers(world, evide
 
 
 def test_operator_separation_of_duties_rejected(world, approved):
+    # 직무 분리는 MINT_REQUIRE_DISTINCT_APPROVER를 켰을 때 admin이 아닌 승인자에게 건다.
     subject, relation, _ = approved
+    approver_user = world.litellm_user()
+    token = world.mint.data(
+        "operator", "add", "it-sod-" + uuid.uuid4().hex[:8],
+        "--role", "approver", "--user-id", approver_user,
+    )["token"]  # fmt: skip
     done = world.mint.run(
         "approve",
         "--relation",
@@ -358,10 +365,13 @@ def test_operator_separation_of_duties_rejected(world, approved):
         "--basis",
         "self-approval",
         "--requested-by",
-        world.admin_user,
+        approver_user,
+        token=token,
+        env={"MINT_REQUIRE_DISTINCT_APPROVER": "1"},
         check=False,
     )
     assert done.returncode == 1, done.stdout
+    assert "--second-approver" in done.stdout + done.stderr, done.stdout
 
 
 def test_approver_without_user_binding_is_rejected(world):
