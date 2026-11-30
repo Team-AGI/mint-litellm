@@ -36,21 +36,12 @@ def _page(page: int) -> tuple[int, int]:
     return PAGE_SIZE, (page - 1) * PAGE_SIZE
 
 
-# 서버 목록의 도구 수. 승인본이 없는 로컬 서버는 PC가 확인해 보고한 임시 계약 수를 보인다.
-DEVICE_TOOLS_SQL = (
-    "(SELECT CASE WHEN a.n > 0 THEN a.n ELSE (SELECT count(*) FROM mint.provisional_contracts p"
-    " WHERE p.instance_id = s.instance_id AND p.server_id = s.server_id) END FROM"
-    " (SELECT count(*) AS n FROM mint.tool_contracts t WHERE t.instance_id = s.instance_id"
-    " AND t.server_id = s.server_id AND t.status = 'approved') a)"
+# 서버 목록의 도구 수: 승인된 도구 계약 수. 계약이 아직 없으면(로컬 서버의 PC 첫 실행 전후)
+# 0이 아니라 NULL(화면에 「—」)이다.
+APPROVED_TOOLS_SQL = (
+    "(SELECT NULLIF(count(*), 0) FROM mint.tool_contracts t WHERE t.instance_id = s.instance_id"
+    " AND t.server_id = s.server_id AND t.status = 'approved')"
 )
-
-
-def device_tool_count(conn: psycopg.Connection, instance: str, server_id: str) -> int:
-    """PC가 확인해 보고한 도구 수(승인본이 있으면 승인본, 없으면 임시 계약)."""
-    row = fetchone(
-        conn, "SELECT " + DEVICE_TOOLS_SQL + " AS n FROM mint.servers s"
-        " WHERE s.instance_id = %s AND s.server_id = %s", (instance, server_id))
-    return row["n"] if row else 0
 
 
 def servers(conn: psycopg.Connection, instance: str) -> list[dict]:
@@ -63,7 +54,7 @@ def servers(conn: psycopg.Connection, instance: str) -> list[dict]:
         " (SELECT count(*) FROM mint.approvals a WHERE a.instance_id = s.instance_id"
         "  AND a.server_id = s.server_id AND a.status = 'active' AND a.valid_until > now())"
         "  AS approvals,"
-        " " + DEVICE_TOOLS_SQL + " AS tools,"
+        " " + APPROVED_TOOLS_SQL + " AS tools,"
         " (SELECT count(*) FROM mint.tool_contracts t WHERE t.instance_id = s.instance_id"
         "  AND t.server_id = s.server_id AND t.status = 'approved' AND t.drift <> 'none')"
         "  AS drifted"
@@ -94,8 +85,13 @@ def server(conn: psycopg.Connection, instance: str, server_id: str) -> dict | No
         "SELECT server_id, status, url_sha256, transport, auth_type, registered_by, state_version,"
         " identity_kind, exec_contract_sha256, contract_status, deployment_drift,"
         " deployment_drift_fields, vuln_blocked_at, instance_mismatch_at,"
+        # 로컬 서버는 주소 관측이 없으므로 PC의 시작·응답 보고도 관측으로 본다.
         " GREATEST(last_observed_at, (SELECT max(p.observed_at) FROM mint.provisional_contracts p"
-        "  WHERE p.instance_id = s.instance_id AND p.server_id = s.server_id)) AS last_observed_at"
+        "  WHERE p.instance_id = s.instance_id AND p.server_id = s.server_id),"
+        " (SELECT max(r.recorded_at) FROM mint.delivery_receipts r JOIN mint.intakes i"
+        "  ON i.instance_id = r.instance_id AND i.id = r.intake_id"
+        "  WHERE i.instance_id = s.instance_id AND i.server_id = s.server_id"
+        "  AND r.stage IN ('started', 'discovered', 'first_response'))) AS last_observed_at"
         " FROM mint.servers s WHERE s.instance_id = %s AND s.server_id = %s",
         (instance, server_id),
     )

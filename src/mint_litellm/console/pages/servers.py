@@ -969,7 +969,7 @@ def device_reason(check: dict, device_tools: int | None) -> str | None:
     """PC가 도구를 확인한 뒤에는 「처음 띄울 때 확인합니다」 대신 확인한 사실을 보인다."""
     if device_tools is None or check["reason_code"] != "INSPECT_ON_FIRST_RUN":
         return None
-    return f"PC에서 도구 {device_tools}개를 확인했습니다"
+    return f"PC에서 실행됐고 호출된 도구 {device_tools}개를 확인했습니다"
 
 
 def tool_calls(tools: list[dict], seen: list[dict], counted: bool) -> list[dict]:
@@ -1066,8 +1066,10 @@ def intake_page(
     failure = ("discovered", why) if lost and not first_run and started else None
     if refused and not answered and not lost:
         failure = ("first_response", labels.outcome_reason(refused.get("reason")))
-    device_seen = reads.device_tool_count(actor.conn, actor.instance, intake["server_id"]) \
-        if any(r["stage"] in ("discovered", "first_response") for r in receipts) else None
+    # 로컬 서버는 PC가 도구 목록을 보고하지 않으므로 적용 단계(「도구 n개 확인」)와 같이 실제
+    # 호출에서 본 도구 수를 쓴다.
+    device_seen = len(seen) if any(
+        r["stage"] in ("started", "discovered", "first_response") for r in receipts) else None
     delivery = delivery_progress(
         receipts, local=intake["source"] == "endpoint", called=answered, failure=failure,
     )

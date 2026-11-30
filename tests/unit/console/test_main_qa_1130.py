@@ -36,15 +36,17 @@ def first_run(world, intake):
 
 
 def device_reported(world, intake):
+    """실제 로컬 서버 흐름: PC가 띄우고(started) 첫 응답을 보고하고, 호출 판정 사건이 남는다.
+    로컬 서버는 도구 목록을 보고하지 않아 임시 계약이 생기지 않는다."""
     world.query("UPDATE mint.intakes SET status = 'decided', decision = 'approved',"
                 " decided_by = 'admin', decided_at = now() WHERE id = %s", intake)
-    world.query("INSERT INTO mint.delivery_receipts (instance_id, intake_id, decision_version,"
-                " stage) VALUES (%s, %s, 1, 'discovered')", INSTANCE, intake)
+    for stage in ("started", "first_response"):
+        world.query("INSERT INTO mint.delivery_receipts (instance_id, intake_id, decision_version,"
+                    " stage) VALUES (%s, %s, 1, %s)", INSTANCE, intake, stage)
     world.query(
-        "INSERT INTO mint.provisional_contracts (instance_id, server_id, tool, action_type,"
-        " risk_grade, description, input_schema, input_keys, reported_by)"
-        " VALUES (%s, 'srv-wait', 'echo', 'read', 'low', 'x', '{}'::jsonb, ARRAY[]::text[], 'k')",
-        INSTANCE)
+        "INSERT INTO mint.events (event_id, instance_id, kind, source_key, payload)"
+        " VALUES (%s, %s, 'decision_evaluated', %s, %s::jsonb)", uuid.uuid4(), INSTANCE,
+        "decision:srv-wait:1", '{"server_id": "srv-wait", "tool": "echo"}')
 
 
 def test_the_check_table_states_what_the_pc_found_once_it_reported(world):
@@ -54,7 +56,7 @@ def test_the_check_table_states_what_the_pc_found_once_it_reported(world):
     assert "PC에서 처음 띄울 때 도구를 확인합니다" in client.get(f"/intakes/{intake}").text
     device_reported(world, intake)
     html = client.get(f"/intakes/{intake}").text
-    assert "PC에서 도구 1개를 확인했습니다" in html
+    assert "PC에서 실행됐고 호출된 도구 1개를 확인했습니다" in html
     assert "PC에서 처음 띄울 때 도구를 확인합니다" not in html
 
 
@@ -65,9 +67,10 @@ def test_the_server_list_and_last_observation_follow_the_pc_report(world):
     assert "<dt>마지막 관측</dt><dd>—</dd>" in client.get(detail).text
     device_reported(world, intake)
     assert "<dt>마지막 관측</dt><dd>—</dd>" not in client.get(detail).text
-    count = world.query("SELECT " + reads.DEVICE_TOOLS_SQL + " FROM mint.servers s"
+    # 승인된 도구 계약이 없으면 0이 아니라 「—」(도구를 아직 모른다)
+    count = world.query("SELECT " + reads.APPROVED_TOOLS_SQL + " FROM mint.servers s"
                         " WHERE s.server_id = 'srv-wait'")
-    assert count == [(1,)]
+    assert count == [(None,)]
 
 
 # QA-MAIN-006: 일반 폐기도 사유(선택)를 받아 폐기 사건에 남긴다
