@@ -6,6 +6,7 @@ from console_pages_support import form_post
 
 from mint_litellm.console.pages import router
 from mint_litellm.console.route_roles import ROUTE_ROLES
+from mint_litellm.console.templating import each_route
 from mint_litellm.control import operators as op_domain
 from mint_litellm.control.errors import ControlError
 
@@ -22,7 +23,8 @@ ADMIN_FORMS = {
 
 
 def test_every_mutating_page_route_has_a_declared_role():
-    posts = {r.path for r in router.routes if r.methods and r.methods & {"POST", "PUT", "DELETE"}}
+    posts = {r.path for r in each_route(router.routes)
+             if r.methods and r.methods & {"POST", "PUT", "DELETE"}}
     assert posts - set(ROUTE_ROLES) == set(), "역할을 적지 않은 변경 경로"
     assert set(ROUTE_ROLES) - posts == set(), "존재하지 않는 경로가 표에 있음"
 

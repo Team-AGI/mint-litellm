@@ -50,6 +50,7 @@ def run(tmp_path: Path, env_text: str, *args: str, docker_tail: str = "", extra_
         **os.environ,
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),  # CI 실행기는 이 값을 미리 둔다
         "FAKE_DOCKER_LOG": str(tmp_path / "docker.log"),
         "MINT_UPGRADE_WAIT": "0",
         "FAKE_HOST_LOG": str(tmp_path / "host.log"),
