@@ -8,6 +8,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import Request
+from fastapi import routing as fastapi_routing
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
@@ -189,9 +190,15 @@ def is_root(actor: Any) -> bool:
         return False
 
 
+def each_route(routes: Any) -> Any:
+    """붙인 라우터까지 펼친 경로들(FastAPI 0.16x는 include_router한 라우터를 묶어서 둔다)."""
+    expand = getattr(fastapi_routing, "iter_route_contexts", None)
+    return expand(routes) if expand else routes
+
+
 def has_route(request: Any, path: str) -> bool:
     """이 앱에 그 경로의 화면이 있는가(아직 없는 화면의 메뉴를 그리지 않는 스위치)."""
-    return any(getattr(r, "path", None) == path for r in request.app.routes)
+    return any(getattr(r, "path", None) == path for r in each_route(request.app.routes))
 
 
 @pass_context
