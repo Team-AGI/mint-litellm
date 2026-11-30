@@ -738,6 +738,7 @@ def test_signal_handlers_stop_the_worker_and_are_restored(make_worker):
 def test_the_worker_process_exits_cleanly_on_a_termination_signal(url, tmp_path):
     env = {
         "PATH": __import__("os").environ.get("PATH", ""),
+        "PYTHONPATH": __import__("os").environ.get("PYTHONPATH", ""),
         "SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", ""),
         "PYTHONIOENCODING": "utf-8",
         "MINT_DATABASE_URL": login_url(url),

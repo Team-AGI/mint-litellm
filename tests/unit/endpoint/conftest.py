@@ -1,7 +1,16 @@
 """단말 키트 시험이 함께 쓰는 고정물."""
 
+import argparse
+
 import pytest
 from test_kit_install import kit_module, unpack
+
+
+@pytest.fixture(autouse=True)
+def plain_argparse(monkeypatch):
+    # 운영자 CLI(mint_litellm.cli)는 가져올 때 argparse 문구를 한국어로 바꾼다.
+    # 키트는 PC에서 따로 돌므로 같은 시험 프로세스에서도 원래 문구로 둔다.
+    monkeypatch.setattr(argparse, "_", lambda message: message)
 
 
 @pytest.fixture
