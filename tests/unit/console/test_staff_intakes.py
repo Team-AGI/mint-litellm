@@ -222,3 +222,17 @@ def test_a_wrong_command_returns_to_the_preview_with_the_reason(sworld, monkeypa
         "command": "uvx other"})
     assert page.status_code == 400 and "이 커밋을 가리키는" in page.text
     assert 'name="command"' in page.text
+
+
+def test_a_request_checked_on_first_pc_run_reads_as_waiting_for_approval(sworld):
+    # QA-MAIN-002: 단말 목록(승인 대기)과 같은 기준으로, 실패처럼 보이는 「판별 불가」를 쓰지 않는다
+    client = staff_tests.logged_in(sworld)
+    assert client.post("/staff/intakes", data=form(client)).status_code == 303
+    intake = sworld.query("SELECT id FROM mint.intakes")[0][0]
+    for status in ("checking", "indeterminate"):
+        sworld.query("UPDATE mint.intakes SET status = %s WHERE id = %s", status, intake)
+    sworld.query("INSERT INTO mint.intake_checks (id, instance_id, intake_id, \"check\", attempt,"
+                 " result, reason_code, method) VALUES (gen_random_uuid(), %s, %s, 'inspection',"
+                 " 1, 'indeterminate', 'INSPECT_ON_FIRST_RUN', 'pack')", INSTANCE, intake)
+    history = client.get("/staff?tab=applications").text
+    assert "승인 대기" in history and "판별 불가" not in history

@@ -131,3 +131,13 @@ def test_status_names_and_counts_approved_remote_servers(tmp_path, reports, monk
     text = "\n".join(kit_module.status_text(kit, state, doc))
     assert re.search(r"승인 서버\s+.*ms_learn\(원격\)", text)
     assert re.search(rf"서버 수\s+{local + 1}개", text)
+
+
+def test_the_first_tab_counts_the_same_servers_as_the_tab_name(tmp_path, reports):
+    # QA-MAIN-004: 본문 「MCP 서버 2개」, 탭 이름 「내 서버 3」
+    kit, state = installed(tmp_path, True)
+    kit.refresh(state, [item("srv-9", CONTRACT)])
+    me = {"user": "u", "servers": [{"server_id": "srv-9"}], "remote_servers": [REMOTE]}
+    model = kit_module.build_model(kit, state, Gate(me))
+    assert model["server_count"] == len(model["servers"]) >= 2
+    assert any(line.endswith(f"{model['server_count']}개") for line in kit_module.tab1_lines(model))

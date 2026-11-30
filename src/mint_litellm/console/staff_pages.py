@@ -219,8 +219,16 @@ def application_rows(actor: StaffActor) -> list[dict]:
     if rows:
         details = fetchall(
             actor.sctx.control,
-            "SELECT id, source, state_version, endpoint_key_token IS NOT NULL AS via_pc"
-            " FROM mint.intakes WHERE instance_id = %s AND requested_by = %s AND id = ANY(%s)",
+            "SELECT id, source, state_version, endpoint_key_token IS NOT NULL AS via_pc,"
+            # 단말 목록(endpoint_my_intakes)과 같은 기준: 마지막 회차의 첫 미통과 검사가 PC 첫
+            # 실행 검사이면 실패가 아니라 승인 대기다(intake_text.stage_of의 review).
+            " (SELECT x.reason_code FROM mint.intake_checks x WHERE x.instance_id = t.instance_id"
+            "  AND x.intake_id = t.id AND x.result <> 'pass'"
+            "  AND x.attempt = (SELECT max(y.attempt) FROM mint.intake_checks y"
+            "  WHERE y.instance_id = t.instance_id AND y.intake_id = t.id)"
+            "  ORDER BY (x.result = 'fail') DESC, x.ran_at LIMIT 1) = 'INSPECT_ON_FIRST_RUN'"
+            " AS first_run"
+            " FROM mint.intakes t WHERE instance_id = %s AND requested_by = %s AND id = ANY(%s)",
             (actor.sctx.instance_id, actor.user_id, [r["id"] for r in rows]),
         )
         by_id = {r["id"]: r for r in details}
