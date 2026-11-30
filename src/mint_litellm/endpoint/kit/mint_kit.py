@@ -2938,7 +2938,8 @@ class Kit:
         foreign = self.codex_requirements_foreign(state)
         if foreign:
             found.append(
-                f"다른 관리 도구가 Codex 관리 파일을 바꿔 MINT 서버가 막힙니다({foreign})"
+                f"다른 관리 도구가 Codex 관리 파일을 바꿔 MINT 서버가 막힙니다({foreign}). "
+                "같은 PC에 다른 MCP 관리 도구가 깔려 있으면 관리자에게 하나만 남기도록 요청하십시오"
             )
         return found
 
@@ -5289,7 +5290,18 @@ def next_step(model: dict) -> str:
     todo = next((r for r in model["servers"] if r["state"] in NEXT_BY_STATE), None)
     if todo:
         return f"{clip(todo['name'], 20)}: {NEXT_BY_STATE[todo['state']]}"
+    if model.get("problems"):
+        return problem_next(model["problems"])
     return "할 일 없음"
+
+
+def problem_next(problems: list[str]) -> str:
+    """알려진 문제의 다음 행동: 문제문에 고칠 명령이 있으면 그 명령, 없으면 관리자에게 넘긴다."""
+    for text in problems:
+        found = re.search(r"`([^`]+)`", text)
+        if found:
+            return found.group(1)
+    return f"관리자에게 문의: {clip(re.split(r'[.(]', problems[0])[0].strip(), 80)}"
 
 
 def tab1_lines(model: dict) -> list[str]:
@@ -6709,7 +6721,10 @@ def check_lines(result: dict, problems: list[str]) -> list[str]:
             str(result.get("hook_trust")), "해당 없음")),
         ("점검", "이상 없음" if not problems else f"문제 {len(problems)}건"),
     ]  # fmt: skip
-    return [f"{pad(a, 12)}{b}" for a, b in rows] + [f"  - {p}" for p in problems]
+    lines = [f"{pad(a, 12)}{b}" for a, b in rows] + [f"  - {p}" for p in problems]
+    if problems:
+        lines.append(f"{pad('다음 할 일', 12)}{problem_next(problems)}")
+    return lines
 
 
 CLIENT_CONNECTION = {"hook": "연결됨", "mediated": "연결됨", "config": "연결됨",
