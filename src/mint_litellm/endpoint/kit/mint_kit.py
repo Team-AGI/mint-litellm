@@ -5213,12 +5213,11 @@ def pad(text: str, width: int) -> str:
 
 STAGE_NAMES = {
     "received": "접수", "pack": "묶음 준비", "inspect": "검사 중", "passed": "검사 통과",
-    "review": "판별 불가", "indeterminate": "판별 불가", "failed": "검사 실패", "approved": "승인",
+    "review": "승인 대기", "indeterminate": "판별 불가", "failed": "검사 실패", "approved": "승인",
     "ended": "이용 종료", "rejected": "거절",
     "withdrawn": "철회",
 }
 STAGE_FLOW = ("received", "pack", "inspect")
-NEXT_DECISION = "관리자 결정을 기다림(승인 뒤 PC 첫 실행 때 검사)"
 NEXT_TEXT = {"wait": "검사가 끝나기를 기다림", "none": "없음"}
 
 
@@ -5232,8 +5231,6 @@ def stage_path(stage: object) -> str:
 
 
 def next_text(row: dict) -> str:
-    if row.get("stage") == "review":  # 지금 할 일은 관리자 결정 대기(PC 검사는 보조 안내)
-        return NEXT_DECISION
     value = str(row.get("next") or "")
     return NEXT_TEXT.get(value, value) or "-"
 
@@ -7094,7 +7091,7 @@ SERVER_WORD = {S_READY: "사용 가능", S_ENDED: "이용 종료", S_FAILED: "�
                S_NOWIN: "준비 중"}  # fmt: skip
 REQUEST_WORD = {"approved": "승인됨", "ended": "이용 종료됨", "rejected": "거절됨",
                 "withdrawn": "철회됨",
-                "pack": "준비 중", "review": "판별 불가"}  # fmt: skip
+                "pack": "준비 중", "review": "승인 대기"}  # fmt: skip
 LABEL_WORD = {"승인": "승인됨", "거절": "거절됨", "철회": "철회됨"}
 CLI_NEXT = {
     S_NEED: "mint server get {name}", S_FAILED: "mint server get {name}",

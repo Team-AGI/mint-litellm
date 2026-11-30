@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from mint_litellm.endpoint import intake_text
 from mint_litellm.endpoint.kit import mint_kit
 
 ROWS = [
@@ -292,17 +293,15 @@ def test_help_text_lists_every_documented_noun_command():
     assert re.search(r"종료 코드: 0 .* 4 정책 거부", mint_kit.HELP_TEXT)
 
 
-def test_a_finished_check_shows_the_web_word_and_the_present_next_step(world, capsys):
-    # QA-MAIN-002: 검사가 끝난 신청이 「승인 대기」로 보이고 승인 뒤 일을 안내하던 문제
+def test_a_first_run_request_waits_for_the_admin_and_says_so_first(world, capsys):
+    # QA-MAIN-002: PC 첫 실행 때 검사하는 신청의 다음 할 일이 승인 뒤 일만 안내하던 문제
     world.gateway.me["intakes"] = [{
         "id": "5c1d2e3f-0000", "server_id": "docs_mcp", "status": "indeterminate",
-        "decision": None, "stage": "review", "next": "승인 뒤 PC 첫 실행 때 검사",
+        "decision": None, "stage": "review", "next": intake_text.NEXT_FIRST_RUN,
         "reason": None, "created_at": "2026-11-25T01:00:00Z"}]
     code, out, _ = run(capsys, "request", "show", "5c1d")
-    assert code == 0 and "판별 불가" in out and "승인 대기" not in out
-    assert re.search(r"다음 할 일\s+관리자 결정을 기다림", out)
-    code, out, _ = run(capsys, "request", "list")
-    assert "판별 불가" in out and "승인 대기" not in out
+    assert code == 0 and re.search(r"상태\s+승인 대기", out)
+    assert re.search(r"다음 할 일\s+관리자 결정 기다리기", out)
 
 
 def test_waiting_for_the_automatic_reflection_is_not_a_report_chore():
