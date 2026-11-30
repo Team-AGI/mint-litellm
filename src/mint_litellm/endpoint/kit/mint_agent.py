@@ -1283,6 +1283,7 @@ def verify_pack(
 # 한계: 의존 패키지는 npm이 잠금 파일 없이 풀므로 무결성 해시로 고정되지 않는다.
 NPM_REGISTRY = "https://registry.npmjs.org"
 NPM_DIR = "npm"
+NPM_CACHE_SUFFIX = "-cache"  # 패키지 폴더 옆의 이 패키지 전용 npm 캐시(격리에 수정 권한)
 NPM_NAME = re.compile(r"^(@[a-z0-9][a-z0-9._-]{0,100}/)?[a-z0-9][a-z0-9._-]{0,100}$")
 NPM_VERSION = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
@@ -1394,13 +1395,23 @@ def verify_npm(
     cli = os.path.join(os.path.dirname(runtime), "node_modules", "npm", "bin", "npx-cli.js")
     node = os.path.join(os.path.dirname(runtime), "node.exe")
     env = dict(approved.get("env") or {})
+    extra: dict[str, Any] = {}
     if runtime.lower().endswith((".cmd", ".bat")) and os.path.isfile(cli) and os.path.isfile(node):
         runtime, launch = node, [cli, *launch]
         # 격리 안의 LOCALAPPDATA는 시작마다 새로 생기는 격리 폴더라 의존성을 매번 다시 받는다
-        # (15초쯤, AI 도구의 첫 도구 목록보다 늦다). 권한을 준 사용자 npm 캐시를 쓴다.
-        local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
-        env.setdefault("npm_config_cache", os.path.join(local, "npm-cache"))
-    return {**approved, "executable": runtime, "argv": launch, "_pack_dir": directory, "env": env}
+        # (15초쯤, AI 도구의 첫 도구 목록보다 늦다). 이 패키지 전용 npm 캐시를 두고 격리에 준다.
+        # 사용자의 전체 npm 캐시(수만 파일)는 권한을 더하고 지울 때마다 하위 전체에 전파되어
+        # 시작마다 20초 넘게 걸리고(pj3 실측) 다른 서버와 캐시도 나뉜다.
+        cache = directory + NPM_CACHE_SUFFIX
+        if "npm_config_cache" not in env:
+            env["npm_config_cache"] = cache
+            extra["_npm_cache"] = cache
+            try:
+                os.makedirs(cache, exist_ok=True)
+            except OSError:
+                pass
+    return {**approved, **extra, "executable": runtime, "argv": launch, "_pack_dir": directory,
+            "env": env}
 
 
 # --- 서버 격리(Linux bubblewrap) ------------------------------------------------------------
@@ -2004,7 +2015,10 @@ def win_grants(
         add(approved["cwd"], "R")
     if approved.get("_pack_dir"):  # 받아 둔 묶음: tarball은 읽기, wheel은 .pyd 때문에 실행도
         add(approved["_pack_dir"], "RX" if approved.get("_pack_exec") else "R")
-    for cache in win_runner_caches(approved, home):
+    own = approved.get("_npm_cache")  # 전용 캐시가 있으면 사용자의 공용 npm 캐시는 주지 않는다
+    shared = [c for c in win_runner_caches(approved, home)
+              if not (own and ntpath.basename(c).lower() == "npm-cache")]
+    for cache in [*([own] if own else []), *shared]:
         if not exists(cache):  # 처음 쓰는 PC에는 실행기 캐시가 아직 없다(없으면 권한을 못 준다)
             try:
                 make(cache)
