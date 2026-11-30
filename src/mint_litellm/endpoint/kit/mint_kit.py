@@ -136,6 +136,29 @@ def keep_gone(folder: Path) -> None:
         raise FileNotFoundError(f"kit folder was removed: {KIT_GONE}")
 
 
+def open_temp(folder: Path, prefix: str) -> tuple[int, str]:
+    """``folder``에 새 임시 파일을 만들어 연다. 쓸 수 없는 폴더면 ``PermissionError``를 바로 낸다.
+
+    ``tempfile.mkstemp``는 Windows에서 ``PermissionError``를 같은 이름의 폴더로 여겨 2**31번
+    다시 시도하므로, 사용자 권한 작업이 관리 폴더에 쓰려 하면 끝나지 않는다.
+    """
+    flags = (
+        os.O_RDWR
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOINHERIT", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    for _ in range(100):
+        name = os.path.join(folder, prefix + os.urandom(8).hex())
+        try:
+            return os.open(name, flags, 0o600), name
+        except FileExistsError:
+            continue
+    raise FileExistsError(f"no free temporary name in {folder}")
+
+
 def write_atomic(path: Path, data: bytes, mode: int, owner: tuple[int, int] | None = None) -> None:
     """같은 폴더의 임시 파일에 쓰고 바꿔 넣는다. 기존 심볼릭 링크는 따라가지 않는다."""
     # 관리자 권한 설치기가 사용자 폴더(~/.cache/mint 등)를 처음 만들면 폴더도 그 사용자 것이어야
@@ -150,7 +173,7 @@ def write_atomic(path: Path, data: bytes, mode: int, owner: tuple[int, int] | No
         folder.mkdir(exist_ok=True)
         if owner is not None:
             os.chown(folder, *owner)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".mint-")
+    fd, name = open_temp(path.parent, ".mint-")
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
@@ -3542,7 +3565,7 @@ class Kit:
     @staticmethod
     def stage(folder: Path, data: bytes, mode: int) -> str:
         """같은 폴더의 임시 파일에 내용을 써 둔다(이름 바꾸기 전까지 설치된 파일은 그대로)."""
-        fd, name = tempfile.mkstemp(dir=folder, prefix=".mint-upd-")
+        fd, name = open_temp(folder, ".mint-upd-")
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)

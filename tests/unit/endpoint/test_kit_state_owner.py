@@ -33,3 +33,39 @@ def test_existing_folders_are_left_alone(tmp_path, monkeypatch):
     (tmp_path / "state").mkdir()
     kit.write_atomic(tmp_path / "state" / "a.json", b"1", 0o600, (1000, 1000))
     assert not [p for p in chowned if p.is_dir()]
+
+
+def test_unwritable_folder_fails_at_once(tmp_path, monkeypatch):
+    # Windows mkstemp가 PermissionError에 2**31번 다시 시도하던 사용자 작업 멈춤
+    kit = load_kit()
+    calls = []
+
+    def denied(name, flags, mode=0o777):
+        calls.append(name)
+        raise PermissionError(13, "Access is denied", name)
+
+    monkeypatch.setattr(kit.os, "open", denied)
+    try:
+        kit.write_atomic(tmp_path / "state.json", b"{}", 0o644)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("PermissionError expected")
+    assert len(calls) == 1
+    assert not kit.Kit.save_state.__get__(type("K", (), {"state_file": tmp_path / "s.json"})())({})
+
+
+def test_taken_temporary_name_is_retried(tmp_path, monkeypatch):
+    kit = load_kit()
+    real_open, calls = kit.os.open, []
+
+    def first_taken(name, flags, mode=0o777):
+        calls.append(name)
+        if len(calls) == 1:
+            raise FileExistsError(17, "exists", name)
+        return real_open(name, flags, mode)
+
+    monkeypatch.setattr(kit.os, "open", first_taken)
+    kit.write_atomic(tmp_path / "state.json", b"{}", 0o644)
+    assert len(calls) == 2 and (tmp_path / "state.json").read_bytes() == b"{}"
+    assert [p.name for p in tmp_path.iterdir()] == ["state.json"]
