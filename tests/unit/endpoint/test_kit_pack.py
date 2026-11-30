@@ -727,7 +727,7 @@ def test_no_color_disables_colors_on_a_terminal(tmp_path, folder, reports, monke
 def test_check_prints_a_table_with_the_problems_listed():
     lines = kit_module.check_lines({"mode": "managed", "mcp_servers": ["a"]}, ["문제 하나"])
     assert lines[0].startswith("설치 방식") and "관리형" in lines[0]
-    assert any("문제 1건" in line for line in lines) and lines[-1] == "  - 문제 하나"
+    assert any("문제 1건" in line for line in lines) and "  - 문제 하나" in lines
 
 
 def test_the_installed_shim_opens_the_screen_only_on_a_terminal(tmp_path, folder, reports):
@@ -1167,9 +1167,22 @@ def test_an_old_key_the_server_no_longer_knows_is_retired_quietly(capsys):
     assert "해제하지 못했습니다" in capsys.readouterr().out
 
 
+def test_known_problems_never_end_in_nothing_to_do():
+    empty = {"servers": [], "intakes": []}
+    sync = "Codex 서버 정의가 승인 서버 목록과 다릅니다. `install.cmd sync`로 맞추세요."
+    assert kit_module.next_step(model(**empty, problems=[sync])) == "install.cmd sync"
+    foreign = ("다른 관리 도구가 Codex 관리 파일을 바꿔 MINT 서버가 막힙니다(C:\\x\\r.toml). "
+               "같은 PC에 다른 MCP 관리 도구가 깔려 있으면 관리자에게 하나만 남기도록 요청하십시오")
+    step = kit_module.next_step(model(**empty, problems=[foreign]))
+    assert step == "관리자에게 문의: 다른 관리 도구가 Codex 관리 파일을 바꿔 MINT 서버가 막힙니다"
+    lines = kit_module.check_lines({"mode": "managed"}, [foreign])
+    assert lines[-1].endswith(step)
+    assert not any("다음 할 일" in x for x in kit_module.check_lines({"mode": "managed"}, []))
+
+
 def test_status_tab_ends_with_the_single_next_step_and_tabs_show_pending_counts():
     assert kit_module.next_step(model()).startswith("pyghidra-mcp: 곧 자동으로")
-    assert kit_module.next_step(model(servers=[], intakes=[])) == "할 일 없음"
+    assert kit_module.next_step(model(servers=[], intakes=[], problems=[])) == "할 일 없음"
     assert "한 줄 설치 명령" in kit_module.next_step(model(connected=False))
     row = {"name": "x", "kind": "묶음", "state": "받기 실패", "reason": "해시 불일치"}
     bad = model(servers=[row])
