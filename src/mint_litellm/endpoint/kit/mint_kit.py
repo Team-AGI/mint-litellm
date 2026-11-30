@@ -1059,6 +1059,18 @@ def drop_block_tables(text: str, names: set[str]) -> tuple[str, list[str]]:
     return text[: found.start()] + block + text[found.end() :], gone
 
 
+def block_server_names(text: str) -> list[str]:
+    """사용자 설정 파일의 표식 구간 안에 있는 서버 표 이름."""
+    found = re.search(rf"{re.escape(BEGIN)}.*?{re.escape(END)}", text, flags=re.S)
+    block = found.group(0) if found else ""
+    names = []
+    for line in block.splitlines():
+        match = re.fullmatch(r'\[mcp_servers\.(?:"([^"]+)"|([\w-]+))\]', line.strip())
+        if match:
+            names.append(match[1] or match[2])
+    return names
+
+
 def is_ours_entry(entry: object, name: str) -> bool:
     """관리형 MCP 목록의 항목 중 이 묶음의 실행기가 ``name`` 서버를 시작하는 것."""
     raw = entry.get("args", []) if isinstance(entry, dict) else []
@@ -3146,7 +3158,10 @@ class Kit:
         current = path.read_bytes().decode("utf-8-sig")
         new, put = put_block_tables(current, mcp)
         todo["added"] = [n for n in put if codex_table(current, n) is None]
-        new, todo["dropped"] = drop_block_tables(new, retired)
+        left = {n for n in block_server_names(new) if n not in mcp}  # 범위에서 빠진 서버도
+        new, todo["dropped"] = drop_block_tables(new, retired | {
+            n for n in left if codex_table_is_ours(codex_table(new, n) or "", n)
+        })
         new = approve_user_config(new, [*mcp, *(listing.get("gateways") or [])])
         if write and new != current:
             write_atomic(path, new.encode(), path.stat().st_mode & 0o777, self.owner)
@@ -3811,6 +3826,20 @@ class Kit:
             ):
                 items[name] = contract
         return items
+
+    def out_of_scope(self, state: dict, desired: list, handled: list[str]) -> list[str]:
+        """이 PC에 있지만 응답의 승인 범위(``desired``)에 없는 서버 이름.
+
+        ``desired``는 이 키의 범위에서 승인된 서버 전체이다(상한을 넘으면 일부만 실렸을 수 있어
+        비교하지 않는다). 폐기·회수 목록이 놓친 서버도 이 차이로 찾는다.
+        """
+        if not self.managed or len(desired) >= MAX_PENDING:
+            return []
+        keep = {i.get("name") for i in desired if isinstance(i, dict)}
+        here = {*self.local_contracts(), *state.get("mcp_servers", [])}
+        return sorted(n for n in here - keep - set(handled) if SERVER_NAME.match(str(n)))[
+            :MAX_PENDING
+        ]
 
     def refresh(self, state: dict, desired: list, retired: list | None = None) -> list[str]:
         """MINT가 승인한 서버 목록에 맞춰 관리형 설정에 서버를 더하거나(계약이 바뀌었으면 갱신)
@@ -5960,7 +5989,11 @@ def build_model(kit, state: dict, gateway: Gateway | None) -> dict:
     for name in names:
         contract = contracts.get(name)
         info = remote.get(name, {})
-        if me is not None and name in ended and name not in remote:
+        # 시작 허가가 필요한 서버(묶음·npm)인데 허가가 없고 서버도 이 키의 범위로 알리지 않으면
+        # 이용이 끝난 것이다(계약 파일이 정리되기 전).
+        gated = isinstance((contract or {}).get("pack") or (contract or {}).get("npm"), dict)
+        lost = gated and name not in permits
+        if me is not None and (name in ended or lost) and name not in remote:
             kind = "묶음" if (contract or {}).get("pack") else "로컬"
             servers.append({"name": name, "kind": kind,
                             "state": S_ENDED, "steps": [False, False, False], "reason": "",
@@ -6941,7 +6974,8 @@ def _status_lines(kit, state: dict) -> list[str]:
     stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else None
     link = "키 거부됨" if rejected else f"마지막 보고 {stamp}" if stamp else "아직 보고 없음"
     model["connected"] = bool(stamp) and not rejected  # 화면과 같은 「다음 할 일」 문장을 쓴다
-    names = [str(n) for n in state.get("mcp_servers", [])]
+    over = retired_here(kit)  # 이용이 끝난 서버(마지막 보고의 폐기 목록)
+    names = [str(n) for n in state.get("mcp_servers", []) if n not in over]
     rows = [("설치 방식", model["mode"]), ("연결", link),
             ("승인 서버", ", ".join(names) or "없음")]  # fmt: skip
     out = [f"{pad(a, 12)}{b}" for a, b in rows]
@@ -8013,6 +8047,10 @@ def report_installed(
         changed = bool(kit.drop_contracts(state, gone)) or changed
     desired = kit.answer.get("desired")
     if isinstance(desired, list):
+        out = kit.out_of_scope(state, desired, names)
+        if out:  # 폐기·회수 목록에 없어도 승인 범위에서 빠진 서버는 같은 경로로 내린다
+            changed = bool(kit.remediate(state, out)) or changed
+            changed = bool(kit.drop_contracts(state, out)) or changed
         changed = bool(kit.refresh(state, desired, names)) or changed
         changed = kit.apply_permits(state, desired, set(names)) or changed
         changed = kit.apply_versions(state, desired, set(names)) or changed
