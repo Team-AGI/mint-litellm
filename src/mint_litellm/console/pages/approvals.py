@@ -8,7 +8,15 @@ from fastapi.responses import Response
 
 from mint_litellm.console import api, labels
 from mint_litellm.console.core import Actor, page_actor, require_csrf
-from mint_litellm.console.pages.common import act, lines, page_number, see_other, server_display
+from mint_litellm.console.pages.common import (
+    act,
+    lines,
+    page_number,
+    person_label,
+    person_names,
+    see_other,
+    server_display,
+)
 from mint_litellm.console.templating import render
 from mint_litellm.control import dormant, key_block
 from mint_litellm.control.approvals import DEFAULT_CALL_WINDOW
@@ -150,6 +158,9 @@ def approvals_page(
                    "registered_by": r["requested_by"]}
                   for r in intakes if r["server_id"] not in queued]
         server_display(actor, queue)
+        names = person_names(actor)
+        for r in queue:
+            r["registered_name"] = person_label(names, r.get("registered_by"))
         permissions = [s for s in reads.servers(actor.conn, actor.instance)
                        if s["status"] in ("approved", "suspended")]
         server_display(actor, permissions)

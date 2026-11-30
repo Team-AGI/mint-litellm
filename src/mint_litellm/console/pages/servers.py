@@ -13,7 +13,7 @@ from mint_litellm.console import api, compare, labels, pack_view
 from mint_litellm.console.core import Actor, page_actor, require_csrf
 from mint_litellm.console.labels import Status
 from mint_litellm.console.pages import intake_submission
-from mint_litellm.console.pages.common import act, server_display
+from mint_litellm.console.pages.common import act, person_label, person_names, server_display
 from mint_litellm.console.templating import local_time, render
 from mint_litellm.control import intake_checks, source_scan, usage_reader
 from mint_litellm.control.db.connection import fetchall, fetchone
@@ -201,6 +201,11 @@ def server_page(
     if row is None:
         raise AdminError(AdminCode.NOT_FOUND, f"서버 {server_id}을(를) 찾을 수 없습니다.")
     server_display(actor, [row])
+    names = person_names(actor)
+    for approval in row["approvals"]:
+        approval["scope_name"] = (
+            person_label(names, approval["scope_id"]) if approval["scope_type"] == "user"
+            else approval["scope_id"])
     tab = tab or request.query_params.get("tab", "")
     tab = TAB_ALIAS.get(tab, tab)
     tab = tab if tab in dict(SERVER_TABS) else "overview"
@@ -478,6 +483,7 @@ def terminate_server(
     request: Request,
     state_version: int = Form(...),
     confirm_name: str = Form(""),
+    reason: str = Form(""),
     actor: Actor = Depends(page_actor),
 ):
     def action():
@@ -485,7 +491,8 @@ def terminate_server(
             raise AdminError(AdminCode.FORBIDDEN, "관리자만 서버를 폐기할 수 있습니다.")
         if confirm_name.strip() != server_id:
             raise ControlError("확인란에 서버 식별자를 그대로 입력하십시오.")
-        server_service.terminate(actor.ctx, server_id, expected_version=state_version)
+        server_service.terminate(
+            actor.ctx, server_id, expected_version=state_version, reason=reason.strip()[:500])
 
     return act(
         actor,
@@ -573,9 +580,7 @@ def intakes_page(request: Request, actor: Actor, error=None, status=200):
     server_display(actor, rows)
     rows.sort(key=lambda r: (r["created_at"], str(r["id"])))  # 오래된 것 먼저
     now = datetime.now(UTC)
-    people = {u["user_id"]: u["email"] for u in fetchall(  # 신청자를 UUID 대신 사람 이름으로
-        actor.conn, "SELECT user_id, email FROM mint.directory_users WHERE instance_id = %s",
-        (actor.instance,))}
+    people = person_names(actor)  # 신청자를 UUID 대신 사람 이름으로
     for r in rows:
         r["requester"] = people.get(r.get("requested_by"))
         r["age"] = (now - r["created_at"]).total_seconds()
@@ -960,6 +965,13 @@ def stuck_step(actor: Actor, intake: dict) -> dict | None:
     return None
 
 
+def device_reason(check: dict, device_tools: int | None) -> str | None:
+    """PC가 도구를 확인한 뒤에는 「처음 띄울 때 확인합니다」 대신 확인한 사실을 보인다."""
+    if device_tools is None or check["reason_code"] != "INSPECT_ON_FIRST_RUN":
+        return None
+    return f"PC에서 도구 {device_tools}개를 확인했습니다"
+
+
 def tool_calls(tools: list[dict], seen: list[dict], counted: bool) -> list[dict]:
     """계약 표의 도구별 호출·차단 수. 집계가 있으면 안 불린 도구는 「미호출」, 집계 전이면
     「미집계」, 계약에 없는데 불린 도구는 따로 보인다."""
@@ -1054,6 +1066,8 @@ def intake_page(
     failure = ("discovered", why) if lost and not first_run and started else None
     if refused and not answered and not lost:
         failure = ("first_response", labels.outcome_reason(refused.get("reason")))
+    device_seen = reads.device_tool_count(actor.conn, actor.instance, intake["server_id"]) \
+        if any(r["stage"] in ("discovered", "first_response") for r in receipts) else None
     delivery = delivery_progress(
         receipts, local=intake["source"] == "endpoint", called=answered, failure=failure,
     )
@@ -1091,7 +1105,8 @@ def intake_page(
         "server_name": server_name,
         "ctl": tool_controls(actor, intake["server_id"]),
         "server_url": candidate["url"] if candidate else entry.get("url"),
-        "checks": [{**c, "shown": shown_result(c)} for c in checks],
+        "checks": [{**c, "shown": shown_result(c), "reason_text": device_reason(c, device_seen)}
+                   for c in checks],
         "tools": tools,
         "stale": stale,
         "address_pending": intake["status"] == "decided"

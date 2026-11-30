@@ -4,7 +4,7 @@
 <table><thead><tr><th>MCP 서버</th><th>목적</th><th>등록자</th><th>진행</th><th>결정</th></tr></thead><tbody>
 {% for q in queue %}<tr>
 <td><a href="/servers/{{ q.server_id | urlencode }}">{{ q.server_name }}</a> <button type="button" class="copy" data-copy="{{ q.server_id }}">복사</button>{% if q.server_url %}<div class="muted">{{ q.server_url }}</div>{% endif %}</td>
-<td>{{ q.purpose | blank }}</td><td>{{ q.registered_by | who }}</td>
+<td>{{ q.purpose | blank }}</td><td>{{ q.registered_name or (q.registered_by | who) }}</td>
 <td>{{ m.badge(L.INTAKE, q.intake_status) if q.intake_status else '승인 대기' }}</td>
 <td>{% if can(actor, 'approve') %}<a class="button primary" href="{{ '/intakes/' ~ q.intake_id if q.intake_id else '/intakes' }}">{{ '신청 확인' if q.intake_status in ('received', 'checking') else '승인·거부' }}</a>{% endif %}</td>
 </tr>{% endfor %}

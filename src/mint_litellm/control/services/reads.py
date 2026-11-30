@@ -36,6 +36,23 @@ def _page(page: int) -> tuple[int, int]:
     return PAGE_SIZE, (page - 1) * PAGE_SIZE
 
 
+# 서버 목록의 도구 수. 승인본이 없는 로컬 서버는 PC가 확인해 보고한 임시 계약 수를 보인다.
+DEVICE_TOOLS_SQL = (
+    "(SELECT CASE WHEN a.n > 0 THEN a.n ELSE (SELECT count(*) FROM mint.provisional_contracts p"
+    " WHERE p.instance_id = s.instance_id AND p.server_id = s.server_id) END FROM"
+    " (SELECT count(*) AS n FROM mint.tool_contracts t WHERE t.instance_id = s.instance_id"
+    " AND t.server_id = s.server_id AND t.status = 'approved') a)"
+)
+
+
+def device_tool_count(conn: psycopg.Connection, instance: str, server_id: str) -> int:
+    """PC가 확인해 보고한 도구 수(승인본이 있으면 승인본, 없으면 임시 계약)."""
+    row = fetchone(
+        conn, "SELECT " + DEVICE_TOOLS_SQL + " AS n FROM mint.servers s"
+        " WHERE s.instance_id = %s AND s.server_id = %s", (instance, server_id))
+    return row["n"] if row else 0
+
+
 def servers(conn: psycopg.Connection, instance: str) -> list[dict]:
     return fetchall(
         conn,
@@ -46,8 +63,7 @@ def servers(conn: psycopg.Connection, instance: str) -> list[dict]:
         " (SELECT count(*) FROM mint.approvals a WHERE a.instance_id = s.instance_id"
         "  AND a.server_id = s.server_id AND a.status = 'active' AND a.valid_until > now())"
         "  AS approvals,"
-        " (SELECT count(*) FROM mint.tool_contracts t WHERE t.instance_id = s.instance_id"
-        "  AND t.server_id = s.server_id AND t.status = 'approved') AS tools,"
+        " " + DEVICE_TOOLS_SQL + " AS tools,"
         " (SELECT count(*) FROM mint.tool_contracts t WHERE t.instance_id = s.instance_id"
         "  AND t.server_id = s.server_id AND t.status = 'approved' AND t.drift <> 'none')"
         "  AS drifted"
@@ -77,8 +93,10 @@ def server(conn: psycopg.Connection, instance: str, server_id: str) -> dict | No
         conn,
         "SELECT server_id, status, url_sha256, transport, auth_type, registered_by, state_version,"
         " identity_kind, exec_contract_sha256, contract_status, deployment_drift,"
-        " deployment_drift_fields, last_observed_at, vuln_blocked_at, instance_mismatch_at"
-        " FROM mint.servers WHERE instance_id = %s AND server_id = %s",
+        " deployment_drift_fields, vuln_blocked_at, instance_mismatch_at,"
+        " GREATEST(last_observed_at, (SELECT max(p.observed_at) FROM mint.provisional_contracts p"
+        "  WHERE p.instance_id = s.instance_id AND p.server_id = s.server_id)) AS last_observed_at"
+        " FROM mint.servers s WHERE s.instance_id = %s AND s.server_id = %s",
         (instance, server_id),
     )
     if row is None:
