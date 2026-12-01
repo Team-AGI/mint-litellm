@@ -23,7 +23,7 @@
 | `mint-litellm check` | 모든 역할 | 필수 설정 위반이 있으면 종료 코드 0이 아닌 값으로 끝나고, 권장 설정은 경고하며, 관측 항목 4가지를 출력한다. | `/v1/mcp/server`, `/key/list`, `/team/list`, `/guardrails/list` | - |
 | `mint-litellm doctor` | 토큰 불필요 | 지금 비어 있거나 기다리는 일(운영자·제어 평면 키·정책 판본 없음, 승인 대기, 결정 대기 신청, 열린 경보, 실패한 작업, 보류된 동기화)과 다음에 실행할 명령을 보인다. 읽기 전용이며 데이터베이스만 읽는다. | - | - |
 | `mint-litellm upgrade policy` | `admin` | 저장소의 정책 카탈로그 해시가 적용 중인 판본과 다르면 `catalog-<해시 앞 12자>` 판본으로 활성화한다. `--check`는 바뀌었는지만 알린다. `./mint.sh upgrade`가 부른다. | - | `policy_activated` |
-| `mint-litellm upgrade report` | 모든 역할 | 업그레이드 뒤 사람이 정해야 하는 일(범위가 비어 막힌 OAuth 서버, `allow_token_forward`가 없는 전달 서버 승인, 재확인이 필요한 승인, 증빙이 없는 버전 미고정 패키지, 보고가 없거나 이전 판본인 단말 설치 묶음)을 데이터베이스에서 계산해 해결할 화면·명령과 함께 보인다. 읽기 전용이다. | - | - |
+| `mint-litellm upgrade report` | 모든 역할 | 업그레이드 뒤 사람이 정해야 하는 일(범위가 비어 막힌 OAuth 서버, `allow_token_forward`가 없는 전달 서버 승인, 재확인이 필요한 승인, 증빙이 없는 버전 미고정 패키지, 보고가 없거나 자동 갱신하지 못한 이전 판본의 단말 설치 묶음)을 데이터베이스에서 계산해 해결할 화면·명령과 함께 보인다. 읽기 전용이다. | - | - |
 | `mint-litellm backup create` | `admin` | `<파일>`에 `mint` 스키마의 일관된 백업을 만든다(`--format auto|pg_dump|json`). `MINT_BACKUP_PASSPHRASE`가 있으면 암호화한다. | - | `backup_created` |
 | `mint-litellm backup restore` | `admin` | `<파일>`로 `mint` 스키마를 되돌린다. 마이그레이션 수준·인스턴스가 다르면 거부하고 `--yes`가 필요하다. 관리 권한 접속은 `MINT_RESTORE_DATABASE_URL`. | - | `backup_restored` |
 | `mint-litellm config export` | `admin` | 비밀 없이 서버 정의·승인·규칙·거부·허용 목록·조직·운영자 역할·모드 설정을 `<파일>`(JSON)로 내보낸다. | - | `config_exported` |

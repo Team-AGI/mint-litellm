@@ -100,18 +100,21 @@ def collect(
             f"mint-litellm evidence attach unpinned_acceptance {loose[0]} --summary <사유>",
         )
 
+    # 판본만 옛것인 묶음은 다음 보고 때 스스로 갱신한다.
+    # 갱신하지 못했다고 보고한 것만 사람이 할 일이다.
     kits = fetchone(
         conn,
         "SELECT count(*) FILTER (WHERE reported_at IS NULL) AS silent,"
-        " count(*) FILTER (WHERE reported_at IS NOT NULL AND kit_version IS DISTINCT FROM %s)"
-        " AS old FROM mint.endpoint_installs WHERE instance_id = %s AND revoked_at IS NULL"
+        " count(*) FILTER (WHERE reported_at IS NOT NULL AND kit_version IS DISTINCT FROM %s"
+        "  AND update_error IS NOT NULL) AS old FROM mint.endpoint_installs"
+        " WHERE instance_id = %s AND revoked_at IS NULL"
         " AND (expires_at IS NULL OR expires_at > %s)",
         (current_kit, instance, now),
     ) or {}
     if kits.get("silent"):
         add(f"주기 보고를 한 적 없는 단말 설치 묶음 {kits['silent']}건", _KIT_SCREEN)
     if kits.get("old"):
-        add(f"이전 판본의 단말 설치 묶음 {kits['old']}건", _KIT_SCREEN)
+        add(f"자동 갱신하지 못한 이전 판본의 단말 설치 묶음 {kits['old']}건", _KIT_SCREEN)
     return items
 
 

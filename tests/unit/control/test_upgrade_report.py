@@ -107,22 +107,25 @@ def test_unpinned_packages_need_acceptance_evidence_until_it_is_attached(conn, c
     assert collect(conn) == []
 
 
-def test_kits_that_never_reported_or_report_an_old_version_are_listed(conn):
-    def install(alias, kit_version, reported, revoked=False):
+def test_kits_that_never_reported_or_cannot_update_themselves_are_listed(conn):
+    def install(alias, kit_version, reported, revoked=False, error=None):
         conn.execute(
             "INSERT INTO mint.endpoint_installs (instance_id, key_token, user_id, key_alias,"
-            " issued_by, install_mode, kit_version, reported_at, revoked_at)"
-            " VALUES (%s, %s, 'u', %s, 'root', %s, %s, %s, %s)",
+            " issued_by, install_mode, kit_version, reported_at, revoked_at, update_error)"
+            " VALUES (%s, %s, 'u', %s, 'root', %s, %s, %s, %s, %s)",
             (INSTANCE, alias, alias, "managed" if reported else None, kit_version,
-             datetime.now(UTC) if reported else None, datetime.now(UTC) if revoked else None),
+             datetime.now(UTC) if reported else None, datetime.now(UTC) if revoked else None,
+             error),
         )
 
     install("never", None, False)
-    install("old", "kit-old", True)
+    install("stuck", "kit-old", True, error="needed")
+    install("updates-itself", "kit-old", True)  # 다음 보고 때 스스로 갱신한다
     install("current", "kit-new", True)
     install("revoked", None, False, revoked=True)
     assert whats(conn) == [
-        "주기 보고를 한 적 없는 단말 설치 묶음 1건", "이전 판본의 단말 설치 묶음 1건"
+        "주기 보고를 한 적 없는 단말 설치 묶음 1건",
+        "자동 갱신하지 못한 이전 판본의 단말 설치 묶음 1건",
     ]
     assert "단말 설치」" in collect(conn)[0]["next"]
 
