@@ -133,6 +133,22 @@ def test_an_install_without_privileges_stays_in_the_user_account_and_says_so(
     assert not (home / ".config/mint/key").exists()
 
 
+def test_a_reinstall_clears_an_old_rejection_and_status_shows_the_install_report(
+    folder, tmp_path, reports
+):
+    kit = make_kit(folder, tmp_path, managed=True)
+    _, programs = managed_files(tmp_path)
+    programs.mkdir(parents=True)
+    (programs / kit_module.KEY_REJECTED).write_text("1")  # 옛 키로 SYSTEM 보고기가 남긴 표식
+    state = kit.install()
+    assert not (programs / kit_module.KEY_REJECTED).exists()
+    lines = "\n".join(kit_module.status_lines(kit, state))
+    assert "아직 보고 없음" in lines and "다시 붙여 넣으십시오" in lines
+    state["reported_at"] = 1.0e9  # 설치 때 보낸 보고가 성공했다
+    lines = "\n".join(kit_module.status_lines(kit, state))
+    assert "마지막 보고" in lines and "키 거부됨" not in lines and "다시 붙여 넣" not in lines
+
+
 def test_removing_a_user_install_deletes_a_settings_file_the_kit_created(folder, tmp_path, reports):
     kit = make_kit(folder, tmp_path, managed=False)
     kit.install()

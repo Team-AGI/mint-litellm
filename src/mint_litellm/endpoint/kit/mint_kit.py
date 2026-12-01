@@ -2363,6 +2363,7 @@ class Kit:
         write_atomic(self.state_file, json.dumps(state, indent=1).encode(), 0o644)
         for stale in (TOOLS_SENT, KEY_REJECTED):  # 새 키로 도구 목록을 다시 보고하게 한다
             (self.home / STATE_REL / stale).unlink(missing_ok=True)
+        (self.programs / KEY_REJECTED).unlink(missing_ok=True)  # SYSTEM 보고기가 남긴 옛 키 거절
         return state
 
     def install_reporter(self, state: dict, python: str) -> None:
@@ -6988,7 +6989,8 @@ def status_lines(kit, state: dict) -> list[str]:
 def _status_lines(kit, state: dict) -> list[str]:
     model = build_model(kit, state, None)
     rejected = any((d / KEY_REJECTED).exists() for d in (kit.home / STATE_REL, kit.programs))
-    last = None
+    last = state.get("reported_at")  # 설치 때 보낸 보고
+    last = float(last) if isinstance(last, (int, float)) else None
     for folder in (kit.home / STATE_REL, kit.programs):  # 사용자 보고기와 SYSTEM 보고기 중 최근 것
         try:
             last = max(last or 0.0, float((folder / LAST_REPORT).read_text()))
@@ -8425,6 +8427,9 @@ def run_main(argv: list[str]) -> int:
             shutil.rmtree(sandbox, ignore_errors=True)
             return 0
         reported = kit.report(state, "installed")
+        if reported:  # 주기 보고 전에도 `mint status`가 이 보고를 본다(보고 주기는 바꾸지 않는다)
+            state["reported_at"] = time.time()
+            write_atomic(kit.state_file, json.dumps(state, indent=1).encode(), 0o644)
         print(f"설치 완료: {label}. MINT 보고 {'성공' if reported else '실패(설치는 유지됨)'}")
         if reported and old_key and old_key != kit.config.get("key"):
             retire_key(kit, old_key)

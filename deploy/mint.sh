@@ -235,12 +235,16 @@ random_secret() {
 
 ensure_generated() {
     local name
-    for name in MINT_EXPORT_HMAC_KEY MINT_WEBHOOK_HMAC_KEY MINT_WORKER_DB_PASSWORD MINT_STAFF_DB_PASSWORD MINT_REDIS_PASSWORD; do
+    for name in POSTGRES_PASSWORD MINT_PLUGIN_DB_PASSWORD MINT_CONTROL_DB_PASSWORD MINT_EXPORT_HMAC_KEY MINT_WEBHOOK_HMAC_KEY MINT_WORKER_DB_PASSWORD MINT_STAFF_DB_PASSWORD MINT_REDIS_PASSWORD; do
         if [ -z "$(env_value "$name")" ]; then
             sed -i "/^${name}=/d" .env
             append_env "$name" "$(random_secret)"
         fi
     done
+    if [ -z "$(env_value LITELLM_MASTER_KEY)" ]; then  # LiteLLM은 sk-로 시작하는 마스터 키만 받는다
+        sed -i '/^LITELLM_MASTER_KEY=/d' .env
+        append_env LITELLM_MASTER_KEY "sk-$(random_secret)"
+    fi
     # 단말 키트 자동 갱신의 서명 키(Ed25519 씨앗). 설치 때 한 번 만들고 바꾸지 않는다(바꾸면 설치된 단말이 갱신을 거절한다).
     if [ -z "$(env_value MINT_KIT_SIGNING_KEY)" ]; then
         sed -i '/^MINT_KIT_SIGNING_KEY=/d' .env
