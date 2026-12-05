@@ -220,6 +220,7 @@ def test_a_managed_codex_install_limits_servers_and_hooks_every_call(tmp_path, r
     line = before["hooks"][0]["command"]
     assert "/usr/local/lib/mint-endpoint/mint_agent.py pre --url https://mint.test" in line
     servers = tomllib.loads((codex / "managed_config.toml").read_text(encoding="utf-8"))
+    assert servers[kit_module.CODEX_WAIT_KEY] == 0
     assert servers["mcp_servers"]["srv-2"]["args"][2:] == [
         "run", "--contracts", "/usr/local/lib/mint-endpoint/contracts.json", "--server", "srv-2",
     ]  # fmt: skip
@@ -264,18 +265,33 @@ def test_a_user_level_codex_install_edits_only_its_block_and_restores_the_file(t
     config.write_text(original, encoding="utf-8", newline="")
     state = kit.install()
     text = config.read_text(encoding="utf-8")
-    assert text.startswith(original) and kit_module.BEGIN in text and kit_module.END in text
+    assert kit_module.strip_top(text).startswith(original)
+    assert kit_module.BEGIN in text and kit_module.END in text
     parsed = tomllib.loads(text)
+    assert parsed[kit_module.CODEX_WAIT_KEY] == 0  # 첫 도구 목록이 시작 중인 서버를 기다린다
     assert parsed["mcp_servers"]["srv-1"]["command"]
     assert parsed["mcp_servers"]["srv-2"] == {"command": "mine"}  # 사용자가 정의한 이름은 그대로
     assert state["mcp_servers"] == ["srv-1"]
     assert parsed["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] == 3
     assert parsed["features"] == {"other": True}  # 사용자의 표에 끼어들지 않는다.
     kit.install()  # 다시 설치해도 구간은 하나이다.
-    assert config.read_text(encoding="utf-8").count(kit_module.BEGIN) == 1
+    again = config.read_text(encoding="utf-8")
+    assert again.count(kit_module.BEGIN) == 1 and again.count(kit_module.TOP_BEGIN) == 1
     kit.uninstall()
     assert config.read_text(encoding="utf-8") == original
     assert not (tmp_path / "root").exists()
+
+
+def test_the_codex_wait_setting_sits_before_tables_once_and_yields_to_an_existing_one():
+    wait = kit_module.with_codex_wait
+    user = 'model = "x"\n\n[profiles.fast]\nmcp_optional_startup_grace_ms = 500\n'
+    text = wait(user)
+    assert text.endswith(user) and wait(text) == text  # 표 앞에 한 번만, 다시 해도 같다
+    assert tomllib.loads(text)[kit_module.CODEX_WAIT_KEY] == 0  # 프로필 안의 값은 다른 키다
+    assert tomllib.loads(text)["profiles"]["fast"][kit_module.CODEX_WAIT_KEY] == 500
+    mine = "mcp_optional_startup_grace_ms = 3000\n" + user
+    assert wait(mine) == mine  # 관리자·사용자가 정한 최상위 값은 그대로 둔다
+    assert kit_module.strip_top(text) == user
 
 
 def test_removing_a_user_level_codex_install_deletes_a_config_the_kit_created(tmp_path, reports):

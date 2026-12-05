@@ -1056,6 +1056,30 @@ def with_block(text: str, body: str) -> str:
     return f"{rest}{gap}{BEGIN}{NL}{body.lstrip(NL)}{END}{NL}"
 
 
+
+# Codex는 첫 도구 목록을 만들 때 선택 MCP 서버를 1초만 기다리고, 그때까지 시작하지 못한 서버의
+# 도구는 그 대화에서 뺀다. 0이면 서버마다 정한 startup_timeout_sec까지 기다린다. 실행기의 검증과
+# 패키지 실행이 1초를 넘는 PC에서도 승인 서버가 빠지지 않게 한다. 최상위 키라 파일 맨 위(표 앞)의
+# 별도 구간에 둔다.
+CODEX_WAIT_KEY = "mcp_optional_startup_grace_ms"
+TOP_BEGIN = "# >>> mint top >>>"
+TOP_END = "# <<< mint top <<<"
+
+
+def strip_top(text: str) -> str:
+    return re.sub(rf"{re.escape(TOP_BEGIN)}.*?{re.escape(TOP_END)}\r?\n?", "", text, flags=re.S)
+
+
+def with_codex_wait(text: str) -> str:
+    """Codex 설정 맨 위에 시작 대기 구간을 둔다. 표 앞에 같은 키가 이미 있으면(관리자·사용자가
+    정한 값) 두지 않는다. 구간 밖은 한 글자도 바꾸지 않는다."""
+    rest = strip_top(text)
+    head = re.split(r"(?m)^[ \t]*\[", rest, maxsplit=1)[0]
+    if re.search(rf"(?m)^[ \t]*{CODEX_WAIT_KEY}[ \t]*=", head):
+        return rest
+    return f"{TOP_BEGIN}{NL}{CODEX_WAIT_KEY} = 0{NL}{TOP_END}{NL}{rest}"
+
+
 def drop_tables(text: str, names: set[str]) -> tuple[str, list[str]]:
     """``[mcp_servers."이름"]`` 표를 지운다(표는 다음 표 머리나 구간 표식에서 끝난다)."""
     headers = {f"[mcp_servers.{toml(name)}]": name for name in names}
@@ -2693,8 +2717,10 @@ class Kit:
                 self.write_tracked(
                     state, self.codex_managed_dir / "managed_config.toml",
                     f"{self.codex_dir}/managed_config.toml",
-                    (codex_servers(mcp) + (codex_gateway_server(gateway) if gateway else ""))
-                    .lstrip(NL).encode(),
+                    with_codex_wait(
+                        (codex_servers(mcp) + (codex_gateway_server(gateway) if gateway else ""))
+                        .lstrip(NL)
+                    ).encode(),
                     0o640 if gateway else 0o644, self.secret_owner() if gateway else None,
                 )  # fmt: skip
         if in_user_config:
@@ -2729,7 +2755,7 @@ class Kit:
             if not re.search(r"(?m)^\[features\]", rest):
                 body += f"{NL}[features]{NL}hooks = true{NL}"
         state.setdefault("codex_config_backup", original)
-        text = with_block(original or "", body)
+        text = with_codex_wait(with_block(original or "", body))
         mode = (path.stat().st_mode & 0o777) if raw else 0o600
         write_atomic(path, text.encode(), mode, self.owner)
         state["codex_config_sha"] = sha256_bytes(text.encode())
@@ -3186,7 +3212,7 @@ class Kit:
         new, todo["dropped"] = drop_block_tables(new, retired | {
             n for n in left if codex_table_is_ours(codex_table(new, n) or "", n)
         })
-        new = approve_user_config(new, [*mcp, *(listing.get("gateways") or [])])
+        new = with_codex_wait(approve_user_config(new, [*mcp, *(listing.get("gateways") or [])]))
         if write and new != current:
             write_atomic(path, new.encode(), path.stat().st_mode & 0o777, self.owner)
         return todo
@@ -3305,7 +3331,7 @@ class Kit:
                 jobs.append((
                     self.codex_managed_dir / "managed_config.toml",
                     f"{self.codex_dir}/managed_config.toml",
-                    lambda t: reconcile_toml(t, {}, runner),
+                    lambda t: with_codex_wait(reconcile_toml(t, {}, runner)),
                 ))  # fmt: skip
         if "cursor" in self.harnesses:
             line = self.hook_line(python, agent, "cursor-pre", contracts)
@@ -3379,7 +3405,7 @@ class Kit:
         current = path.read_bytes().decode("utf-8-sig")
         backup = state.get("codex_config_backup")
         if sha256_bytes(current.encode()) != state["codex_config_sha"]:
-            rest = strip_block(current).encode()
+            rest = strip_block(strip_top(current)).encode()
             write_atomic(path, rest, path.stat().st_mode & 0o777, self.owner)
         elif backup is None:
             path.unlink()  # 설치가 만든 파일이다.
