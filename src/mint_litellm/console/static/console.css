@@ -1,4 +1,4 @@
-/* LiteLLM light theme and Tailwind gray, green, red and amber scales. */
+/* LiteLLM light theme base with a calm blue shell: gradient menu, pastel task cards, gradient tiles. */
 :root {
   color-scheme: light;
   --bg: #ffffff;
@@ -7,8 +7,28 @@
   --hover: #f3f4f6;
   --text: #030712;
   --muted: #4b5563;
-  --accent: #111827;
-  --accent-soft: #f3f4f6;
+  --accent: #2f63ad;
+  --accent-soft: #f1f5fb;
+  --brand: #3a73c4;
+  --page: #f5f7fb;
+  --side-a: #4f7fbf;
+  --side-b: #36619c;
+  --side-ink: #ffffff;
+  --tone-approval: #f1f0f8;
+  --tone-alert: #f8f3e8;
+  --tone-block: #f8eeef;
+  --tone-restrict: #eaf3f4;
+  --g1a: #5a86c6;
+  --g1b: #7a78b8;
+  --g2a: #5aa7b6;
+  --g2b: #4f80b8;
+  --g3a: #cf8490;
+  --g3b: #b46a80;
+  --g4a: #5eae94;
+  --g4b: #45907c;
+  --logo-ink: #111111;
+  --radius: 14px;
+  --radius-sm: 10px;
   --ok: #15803d;
   --ok-soft: #f0fdf4;
   --wait: #92400e;
@@ -60,7 +80,7 @@ body {
     "Noto Sans KR", "Malgun Gothic", sans-serif;
   -webkit-font-smoothing: antialiased;
   color: var(--text);
-  background: var(--bg);
+  background: var(--page);
 }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -84,15 +104,15 @@ body.shell { --sidebar-width: 220px; min-height: 100vh; padding-top: 64px; }
 .topbar .who { color: var(--muted); font-size: 12px; }
 .sidebar {
   position: fixed; inset: 64px auto 0 0; z-index: 4; width: var(--sidebar-width);
-  padding: 8px 12px; border-right: 1px solid var(--border);
+  padding: 8px 0 8px 12px; border-right: 0;
   overflow-y: auto; overscroll-behavior: contain;
-  /* 위·아래로 더 스크롤할 내용이 있으면 그 쪽에 그림자가 보인다(넘칠 때만). */
+  /* 위·아래로 더 스크롤할 내용이 있으면 그 쪽에 그림자가 보인다(넘칠 때만). 바탕은 위→아래 파란 그라데이션. */
   background:
-    linear-gradient(var(--bg) 30%, rgb(255 255 255 / 0)) center top / 100% 24px no-repeat local,
-    linear-gradient(rgb(255 255 255 / 0), var(--bg) 70%) center bottom / 100% 24px no-repeat local,
-    radial-gradient(farthest-side at 50% 0, rgb(0 0 0 / .18), transparent) center top / 100% 8px no-repeat scroll,
-    radial-gradient(farthest-side at 50% 100%, rgb(0 0 0 / .18), transparent) center bottom / 100% 8px no-repeat scroll,
-    var(--bg);
+    linear-gradient(var(--side-a) 30%, rgb(79 127 191 / 0)) center top / 100% 24px no-repeat local,
+    linear-gradient(rgb(54 97 156 / 0), var(--side-b) 70%) center bottom / 100% 24px no-repeat local,
+    radial-gradient(farthest-side at 50% 0, rgb(0 0 0 / .22), transparent) center top / 100% 8px no-repeat scroll,
+    radial-gradient(farthest-side at 50% 100%, rgb(0 0 0 / .22), transparent) center bottom / 100% 8px no-repeat scroll,
+    linear-gradient(180deg, var(--side-a) 0%, var(--side-b) 100%);
 }
 .sidebar-heading { display: flex; align-items: center; justify-content: space-between; min-height: 32px; margin-bottom: 4px; padding-left: 8px; }
 .sidebar-label { color: var(--muted); font-size: 12px; font-weight: 600; }
@@ -388,3 +408,58 @@ td details[open] > ul, td details[open] > ol, dd details[open] > ul { max-height
 td ul, td ol { margin: .25rem 0; padding-left: 1.1rem; }
 td li, dd li { overflow-wrap: anywhere; }
 dl.detail dd { overflow-wrap: anywhere; word-break: normal; }
+
+/* --- 화면 꾸미기: 파란 메뉴, 둥근 흰 패널, 파스텔 용건 카드, 그라데이션 수치 타일, 파스텔 상태 알약 --- */
+.topbar .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--logo-ink); }
+.topbar .brand .logo { display: block; height: 26px; width: auto; aspect-ratio: 1675 / 592; color: var(--logo-ink); }
+.sidebar-label, .sidebar .group-title { color: rgb(255 255 255 / .74); font-weight: 650; }
+.sidebar .group + .group { border-top-color: rgb(255 255 255 / .18); }
+.sidebar .sidebar-heading .icon-button { color: var(--side-ink); }
+.sidebar .sidebar-heading .icon-button:hover { background: rgb(255 255 255 / .14); }
+.sidebar a { margin-right: 12px; padding: 5px 10px 5px 5px; border-radius: 999px; color: rgb(255 255 255 / .92); font-weight: 550; }
+.sidebar a .nav-icon { box-sizing: content-box; width: 16px; height: 16px; padding: 5px; flex: 0 0 auto; border-radius: 50%; background: rgb(255 255 255 / .16); }
+.sidebar a:hover { background: rgb(255 255 255 / .13); color: var(--side-ink); }
+.sidebar a.active { margin-right: 0; border-radius: 999px 0 0 999px; background: var(--page); color: var(--accent); font-weight: 700; }
+.sidebar a.active .nav-icon { background: var(--accent-soft); color: var(--accent); }
+.sidebar a.active::before, .sidebar a.active::after { content: ""; position: absolute; right: 0; width: 16px; height: 16px; pointer-events: none; }
+.sidebar a.active::before { top: -16px; border-bottom-right-radius: 16px; box-shadow: 5px 5px 0 5px var(--page); }
+.sidebar a.active::after { bottom: -16px; border-top-right-radius: 16px; box-shadow: 5px -5px 0 5px var(--page); }
+.sidebar .badge { padding: 0 7px; border-radius: 999px; background: var(--bg); color: var(--danger); font-weight: 700; }
+html[data-sidebar-collapsed="true"] .sidebar a { margin-right: 8px; padding: 5px; }
+html[data-sidebar-collapsed="true"] .sidebar a.active { margin-right: 0; }
+main { padding: 28px 32px 56px; }
+h1 { font-size: 26px; font-weight: 800; letter-spacing: -.6px; }
+h2 { font-weight: 750; }
+.card, .chart, .strip, .catalog-card { border-radius: var(--radius); box-shadow: 0 1px 2px rgb(16 24 40 / .04), 0 4px 14px rgb(16 24 40 / .05); }
+.card, .chart, .catalog-card { border-color: transparent; }
+.card.kpi.danger { border-color: var(--danger); }
+.card.kpi.wait { border-color: var(--wait); }
+.banner, .empty, .effect, .danger-zone, fieldset.form, pre.out, pre.json, dialog.confirm { border-radius: var(--radius-sm); }
+input, select, textarea, button, .button, .segments { border-radius: var(--radius-sm); }
+button.primary, .button.primary { background: var(--brand); border-color: var(--brand); }
+table { border-collapse: separate; border-spacing: 0; background: var(--bg); border-radius: var(--radius); box-shadow: 0 1px 2px rgb(16 24 40 / .04), 0 4px 14px rgb(16 24 40 / .05); }
+.card table, .drawer table, dialog table { box-shadow: none; }
+th { background: var(--page); color: var(--muted); font-weight: 650; }
+tr:first-child > th:first-child { border-top-left-radius: var(--radius); }
+tr:first-child > th:last-child { border-top-right-radius: var(--radius); }
+tbody tr:last-child > td { border-bottom: 0; }
+.badge { padding: 1px 10px; border-radius: 999px; background: var(--hover); }
+.badge.ok { background: var(--ok-soft); }
+.badge.wait, .badge.sev-medium { background: var(--wait-soft); }
+.badge.error, .badge.block, .badge.sev-critical, .badge.sev-high { background: var(--danger-soft); }
+h1 .badge { font-size: 13px; }
+.todo { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 14px; margin-bottom: var(--s4); }
+.todo > h2, .todo > p { grid-column: 1 / -1; margin-bottom: 0; }
+.todo .banner { margin: 0; padding: 18px 20px; border: 0; border-radius: var(--radius); background: var(--tone-approval); color: var(--text); }
+.todo .banner.error { background: var(--tone-block); color: var(--danger); }
+.todo .banner.warn { background: var(--tone-alert); color: var(--wait); }
+.todo .banner.ok { background: var(--tone-restrict); }
+.todo .banner .button { border-color: transparent; background: var(--bg); box-shadow: 0 1px 2px rgb(16 24 40 / .08); }
+.tiles .strip { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; border: 0; background: none; box-shadow: none; overflow: visible; }
+.tiles .strip .stat { --tile: linear-gradient(135deg, var(--g1a), var(--g1b)); justify-content: center; gap: 4px; min-height: 104px; margin: 0; padding: 18px 20px; border: 0; border-radius: var(--radius); background: var(--tile); color: var(--on-accent); }
+.tiles .strip .stat:nth-child(4n + 2) { --tile: linear-gradient(135deg, var(--g2a), var(--g2b)); }
+.tiles .strip .stat:nth-child(4n + 3) { --tile: linear-gradient(135deg, var(--g4a), var(--g4b)); }
+.tiles .strip .stat:nth-child(4n + 4) { --tile: linear-gradient(135deg, var(--g3a), var(--g3b)); }
+.tiles .strip .stat .label { color: rgb(255 255 255 / .92); font-size: 13px; font-weight: 650; }
+.tiles .strip .stat .value, .tiles .strip .stat.wait .value, .tiles .strip .stat.danger .value { color: var(--on-accent); font-size: 28px; font-weight: 800; }
+.tiles .strip a.stat:hover { background: var(--tile); filter: brightness(1.05); }

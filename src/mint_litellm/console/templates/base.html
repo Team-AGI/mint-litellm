@@ -13,7 +13,7 @@
 </head>
 <body class="shell" hx-boost="true" hx-headers='{"X-CSRF-Token": "{{ actor.csrf }}"}'>
 <header class="topbar">
-  <div class="brand-wrap"><button type="button" class="menu-open icon-button" data-sidebar-toggle aria-controls="sidebar" aria-expanded="false" aria-label="메뉴 열기">{{ ui.nav_icon('menu') }}</button><span class="brand">MINT <span>관리자 콘솔</span></span></div>
+  <div class="brand-wrap"><button type="button" class="menu-open icon-button" data-sidebar-toggle aria-controls="sidebar" aria-expanded="false" aria-label="메뉴 열기">{{ ui.nav_icon('menu') }}</button><span class="brand"><svg class="logo" role="img" aria-label="MINT"><use href="/static/mint-logo.svg#lockup"/></svg> <span>관리자 콘솔</span></span></div>
   <span class="topbar-actions">
     <span class="who">{{ zone_label }}</span>
     <span class="who">{{ actor.session.operator_name }} · {{ 'Root' if is_root(actor) else L.pick(L.ROLE, actor.role) }}</span>

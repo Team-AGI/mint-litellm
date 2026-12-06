@@ -9,7 +9,7 @@
 {% if setup_left %}{{ m.banner('warn', '시작하기 필수 항목 ' ~ setup_left ~ '개', none, '/setup', '처리') }}{% endif %}
 {% if not todo and not setup_left %}<p class="muted">처리할 일 없음</p>{% endif %}</section>
 <div class="filterbar">{{ a.choices('시간 범위', ranges) }}<a class="button" href="/?range={{ range }}">새로고침</a><a class="button" href="/reports/audit" hx-boost="false">감사 보고서</a></div>
-{{ m.strip(cards) }}
+<div class="tiles">{{ m.strip(cards) }}</div>
 <div class="grid">
 {{ a.panel('결정 추이', trend, trend.labels | length and trend_has_data) }}
 {{ a.panel('차단 사유', reasons, reasons['items'] | length) }}
