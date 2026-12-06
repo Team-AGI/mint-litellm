@@ -16,6 +16,7 @@ from urllib.parse import quote
 from mint_litellm.control.context import Context, Operator
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import ControlError, conflict, not_found
+from mint_litellm.control.servers import HANDOVER_SECONDS
 from mint_litellm.control.services.base import require_role, transact
 from mint_litellm.types.canonical import canonical_text
 from mint_litellm.types.events import EventKind
@@ -423,10 +424,12 @@ def pilot(ctx: Context, intake_id: str, users: list[str], days: int = PILOT_DAYS
             conn,
             "UPDATE mint.servers SET exec_pilot_sha256 = %s, exec_pilot_contract = %s::jsonb,"
             " exec_pilot_until = now() + make_interval(days => %s), exec_pilot_users = %s,"
-            " exec_pilot_intake = %s WHERE instance_id = %s AND server_id = %s"
+            " exec_pilot_intake = %s, local_tools_since = CASE WHEN exec_pilot_intake IS NULL"
+            " THEN local_tools_since ELSE now() + make_interval(secs => %s) END"
+            " WHERE instance_id = %s AND server_id = %s"
             " RETURNING id, state_version, exec_pilot_until",
             (contract.sha256(), json.dumps(contract.document()), int(days), people, row["id"],
-             ctx.instance_id, server_id),
+             HANDOVER_SECONDS, ctx.instance_id, server_id),
         )
         until = moved["exec_pilot_until"]
         ctx.emit(EventKind.REVISION_PILOT, moved["id"], moved["state_version"],
@@ -448,9 +451,10 @@ def end_pilot(ctx: Context, server_id: str, reason: str, intake_id: str | None =
     moved = fetchone(
         ctx.conn,
         "UPDATE mint.servers SET exec_pilot_sha256 = NULL, exec_pilot_contract = NULL,"
-        " exec_pilot_until = NULL, exec_pilot_users = '{}', exec_pilot_intake = NULL"
+        " exec_pilot_until = NULL, exec_pilot_users = '{}', exec_pilot_intake = NULL,"
+        " local_tools_since = now() + make_interval(secs => %s)"
         " WHERE instance_id = %s AND server_id = %s RETURNING id, state_version",
-        (ctx.instance_id, server_id))
+        (HANDOVER_SECONDS, ctx.instance_id, server_id))
     ctx.emit(EventKind.REVISION_PILOT, moved["id"], moved["state_version"],
              {"intake_id": str(running), "server_id": server_id, "action": "end",
               "reason": reason})

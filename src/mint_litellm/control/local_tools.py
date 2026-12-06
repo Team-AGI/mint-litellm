@@ -1,7 +1,9 @@
 """로컬(stdio) 서버의 관측된 도구 목록으로 임시 계약을 만든다.
 
 단말 실행기가 서버의 ``tools/list`` 응답에서 본 목록(단말의 주장)을 서버마다 가장 최근 보고 하나로
-읽는다. 승인된 계약이 있는 도구는 관측 드리프트 판정(``record_tools``)을 그대로 거치고, 그 밖의
+읽는다(운영 판으로 본 목록만: 선적용 대상 사용자의 PC가 선적용 중·직후 낸 목록과, 판 갱신
+채택·되돌리기·선적용 끝 직후 유예까지 낸 목록은 앞 판·후보 판의 목록이라 뺀다).
+승인된 계약이 있는 도구는 관측 드리프트 판정(``record_tools``)을 그대로 거치고, 그 밖의
 도구(승인된 계약이 없거나 관측한 정의가 승인본과 달라진 도구)는 이름·설명·입력 정의로 행위 유형과
 위험 등급을 추정해 임시 계약으로 둔다. 임시 계약은 승인한 계약이 아니며 허용을 넓히지 않는다.
 """
@@ -9,7 +11,7 @@
 import json
 from typing import Any
 
-from mint_litellm.control import contract_observe
+from mint_litellm.control import contract_observe, servers
 from mint_litellm.control.context import Context
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import ControlError
@@ -47,8 +49,12 @@ def _reported(ctx: Context) -> list[dict]:
         "  AND i.key_token = l.key_token AND i.revoked_at IS NULL"
         " JOIN mint.servers s ON s.instance_id = l.instance_id AND s.server_id = l.server_id"
         "  AND s.identity_kind = 'stdio' AND s.status = 'approved'"
-        " WHERE l.instance_id = %s ORDER BY l.server_id, l.reported_at DESC",
-        (ctx.instance_id,),
+        " WHERE l.instance_id = %s"
+        " AND l.reported_at >= coalesce(s.local_tools_since, '-infinity')"
+        " AND NOT (i.user_id = ANY(s.exec_pilot_users) AND l.reported_at"
+        "  < s.exec_pilot_until + make_interval(secs => %s))"
+        " ORDER BY l.server_id, l.reported_at DESC",
+        (ctx.instance_id, servers.HANDOVER_SECONDS),
     )
 
 

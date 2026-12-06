@@ -154,3 +154,24 @@ def test_the_local_change_summary_ignores_fields_the_pc_never_reports(local, con
     assert compare.changes(info) == []
     info["observations"][0]["canonical_text"] = json.dumps({**seen, "description": "x"})
     assert [r["summary"] for r in compare.changes(info)] == ["설명 변경"]
+
+
+def test_lists_from_pilot_users_are_not_compared_with_the_running_version(local, conn):
+    conn.execute("UPDATE mint.servers SET exec_pilot_sha256 = %s, exec_pilot_users = '{u1}',"
+                 " exec_pilot_until = now() + interval '1 day' WHERE server_id='loc'", ("ef" * 32,))
+    report(conn, tools("read_file"))
+    assert local_tools.consume(local) == 0  # 선적용 중: 후보 판의 목록
+    conn.execute("UPDATE mint.servers SET exec_pilot_until = now() - interval '30 minutes'"
+                 " WHERE server_id='loc'")
+    assert local_tools.consume(local) == 0  # 끝난 직후(유예 안)에도 그동안 낸 목록은 뺀다
+    conn.execute("UPDATE mint.servers SET exec_pilot_users = '{u2}' WHERE server_id='loc'")
+    assert local_tools.consume(local) == 1  # 다른 사용자의 PC가 낸 목록은 비교한다
+
+
+def test_lists_reported_before_a_revision_switch_are_not_compared(local, ctx, conn):
+    report(conn, tools("read_file"))
+    newer = CONTRACT.model_copy(update={"executable_sha256": "cd" * 32})
+    servers.register_local(ctx, "loc", newer, alert=False)  # 판 갱신 채택·되돌리기
+    assert local_tools.consume(local) == 0
+    conn.execute("UPDATE mint.endpoint_tool_lists SET reported_at = now() + interval '2 hours'")
+    assert local_tools.consume(local) == 1  # 유예 뒤에 새로 낸 목록은 비교한다
