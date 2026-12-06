@@ -177,6 +177,10 @@ def _record_packages(ctx: Context, server_id: str, contract: ExecContract) -> No
         alerts.resolve(ctx.conn, ctx.instance_id, key)
 
 
+# 판 전환 유예(초): 관리형 PC는 10분 주기로 보고하므로 넉넉히 한 시간.
+HANDOVER_SECONDS = 3600
+
+
 def register_local(
     ctx: Context, server_id: str, contract: ExecContract, *, alert: bool = True
 ) -> None:
@@ -210,11 +214,16 @@ def register_local(
                 f"서버 {server_id}는 {existing['status']} 상태라 갱신할 수 없습니다."
             )
         drift = _exec_drift(ctx, server_id, existing["exec_contract_sha256"], contract, alert)
+        # 승인자가 채택한 판 갱신·되돌리기면 PC가 새 계약을 받을 때까지 직전 계약도 받는다
+        previous = existing["exec_contract_sha256"]
+        handover = not alert and previous is not None and previous != digest
         row = fetchone(
             ctx.conn,
-            "UPDATE mint.servers SET exec_contract_sha256 = %s, exec_contract_version = %s"
-            " WHERE id = %s RETURNING state_version",
-            (digest, version, existing["id"]),
+            "UPDATE mint.servers SET exec_contract_sha256 = %s, exec_contract_version = %s,"
+            " exec_previous_sha256 = %s, exec_previous_until = CASE WHEN %s"
+            " THEN now() + make_interval(secs => %s) END WHERE id = %s RETURNING state_version",
+            (digest, version, previous if handover else None, handover, HANDOVER_SECONDS,
+             existing["id"]),
         )
         ctx.emit(EventKind.SERVER_REGISTERED, existing["id"], row["state_version"],
                  {**payload, "updated": True, **drift})

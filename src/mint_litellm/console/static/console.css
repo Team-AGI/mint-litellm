@@ -463,3 +463,4 @@ h1 .badge { font-size: 13px; }
 .tiles .strip .stat .label { color: rgb(255 255 255 / .92); font-size: 13px; font-weight: 650; }
 .tiles .strip .stat .value, .tiles .strip .stat.wait .value, .tiles .strip .stat.danger .value { color: var(--on-accent); font-size: 28px; font-weight: 800; }
 .tiles .strip a.stat:hover { background: var(--tile); filter: brightness(1.05); }
+.button.primary + table, .button.primary + .cards, .button.primary + section { margin-top: var(--s3); }
