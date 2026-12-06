@@ -439,6 +439,10 @@ class ServerRow:
     # 판 갱신 채택·되돌리기 직후 유예 시각까지 함께 받는 직전 승인 실행 계약
     exec_previous_sha256: str | None = None
     exec_previous_until: datetime | None = None
+    # 판 갱신 선적용: 끝 시각까지 대상 사용자에게만 승인본으로 보는 후보 실행 계약
+    exec_pilot_sha256: str | None = None
+    exec_pilot_until: datetime | None = None
+    exec_pilot_users: tuple[str, ...] = ()
     # 승인 계약의 OAuth 범위. None은 알 수 없음
     approved_oauth_scopes: tuple[str, ...] | None = None
 
@@ -651,6 +655,9 @@ def parse_snapshot(doc: Mapping[str, Any]) -> Snapshot:
             exec_contract_version=server.get("exec_contract_version"),
             exec_previous_sha256=server.get("exec_previous_sha256"),
             exec_previous_until=_maybe_time(server.get("exec_previous_until")),
+            exec_pilot_sha256=server.get("exec_pilot_sha256"),
+            exec_pilot_until=_maybe_time(server.get("exec_pilot_until")),
+            exec_pilot_users=tuple(server.get("exec_pilot_users") or ()),
             approved_oauth_scopes=(
                 None if basis.get("oauth_scopes") is None else tuple(basis["oauth_scopes"])
             ),

@@ -1111,6 +1111,10 @@ def decide(
 
 def _reject(ctx: Context, row: dict, reason: str) -> dict:
     updated = _decided(ctx, row, "rejected", reason, {"automatic": False})
+    if row.get("revision_of"):  # 거부한 판 갱신의 선적용도 끝낸다
+        from mint_litellm.control.services import revisions
+
+        revisions.end_pilot(ctx, row["server_id"], "거부", str(row["id"]))
     # 접수·검사 중 강제 반려(Root)면 서버는 아직 「접수·검사 중」이다: 그 상태에서도 반려로 닫는다
     _server_to(ctx, row["server_id"], "rejected", ("awaiting_approval", "validating", "pending"))
     _supersede_candidates(ctx, row["server_id"])

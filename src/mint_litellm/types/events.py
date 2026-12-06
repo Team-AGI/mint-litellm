@@ -85,6 +85,7 @@ class EventKind(StrEnum):
     INTAKE_REQUESTER_ASSIGNED = "intake_requester_assigned"
     INTAKE_CHECKED = "intake_checked"
     INTAKE_DECIDED = "intake_decided"
+    REVISION_PILOT = "revision_pilot"
     INTAKE_EXCEPTION_REQUESTED = "intake_exception_requested"
     INTAKE_EXCEPTION_CANCELLED = "intake_exception_cancelled"
     CONTRACT_APPROVED = "contract_approved"
@@ -210,6 +211,7 @@ CONTROL_ENTITY: dict[EventKind, str] = {
     EventKind.INTAKE_REQUESTER_ASSIGNED: "intake",
     EventKind.INTAKE_CHECKED: "intake_check",
     EventKind.INTAKE_DECIDED: "intake",
+    EventKind.REVISION_PILOT: "server",
     EventKind.INTAKE_EXCEPTION_REQUESTED: "exception_hold",
     EventKind.INTAKE_EXCEPTION_CANCELLED: "exception_hold",
     EventKind.CONTRACT_APPROVED: "tool_contract",
