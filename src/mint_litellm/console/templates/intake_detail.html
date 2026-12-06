@@ -113,7 +113,7 @@
 {% if revision and (pilot or i.status in ('passed', 'indeterminate')) %}
 <h2>선적용</h2>
 {% if pilot %}
-<p>{{ '선적용 중' if pilot.active else '선적용 기간 끝남' }} · 대상 {% for u in pilot.users %}{{ u | who }}{% if not loop.last %}, {% endif %}{% endfor %} · {{ pilot.until | when }}까지 · 호출 {{ pilot.calls }} · 차단 {{ pilot.blocked }}</p>
+<p>{{ '선적용 중' if pilot.active else '선적용 기간 끝남' }} · 대상 {{ pilot.names | join }} · {{ pilot.until | when }}까지 · 호출 {{ pilot.calls }} · 차단 {{ pilot.blocked }}</p>
 {% if actor.role == 'admin' %}<form method="post" action="/intakes/{{ i.id }}/pilot/end" class="inline">{{ m.csrf(actor) }}<button type="submit">선적용 끝내기</button></form>{% endif %}
 {% elif actor.role == 'admin' %}
 <form method="post" action="/intakes/{{ i.id }}/pilot" class="form">
@@ -133,7 +133,7 @@
   {{ m.csrf(actor) }}<input type="hidden" name="state_version" value="{{ i.state_version }}">
   {% set target = decision_form.scope_id if decision_form.scope_id is defined else default_target %}
   {% set pick = i.source == 'operator' and not target %}
-  {% if revision %}<p class="muted">채택하면: {{ revision.to_short }}으로 교체 · 승인 대상·기한 유지</p>
+  {% if revision %}<p class="muted">채택하면: 새 판 {{ revision.to_short }} 적용 · 승인 대상·기한 유지</p>
   <details{% if error %} open{% endif %}><summary>추가 설정</summary>
   {% else %}<p class="muted">승인하면: {{ '대상을 고르십시오' if pick else ((decision_form.scope_id or requester_name or target) or '—') }} · {{ (decision_form.valid_days ~ '일') if decision_form.valid_days else '기한 없음' }}</p>
   <details{% if error or pick %} open{% endif %}><summary>추가 설정</summary>

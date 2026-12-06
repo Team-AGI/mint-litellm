@@ -762,6 +762,14 @@ def _person(actor: Actor, user_id: str | None) -> str | None:
     return row and row["email"]
 
 
+def _pilot(actor: Actor, intake: dict) -> dict | None:
+    """선적용 상태에 대상 사용자의 이름(이메일)을 붙인다."""
+    pilot = revisions.pilot_status(actor.conn, actor.instance, intake)
+    if pilot:
+        pilot["names"] = [_person(actor, u) or u for u in pilot["users"]]
+    return pilot
+
+
 def intake_progress(
     intake: dict, lacking: list[str], checks: list[dict] | None = None,
     hold: bool = False, cause: bool = False, seen: int = 0,
@@ -1207,8 +1215,7 @@ def intake_page(
         "job_error": intake_job_error(actor.conn, actor.instance, intake),
         "decision_form": decision_form or {},
         "revision": revisions.describe(actor.conn, actor.instance, intake),
-        "pilot": revisions.pilot_status(actor.conn, actor.instance, intake)
-        if intake.get("revision_of") else None,
+        "pilot": _pilot(actor, intake) if intake.get("revision_of") else None,
         "hold": hold,
         "provider_blocked": provider_blocked,
         # 화면에 「통과」로 보이는 것만 센다(위험 발견이 있는 코드 검사는 「검토 필요」로 따로 센다)
