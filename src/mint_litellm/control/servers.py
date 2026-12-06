@@ -122,7 +122,9 @@ def register(
     ctx.emit(EventKind.SERVER_REGISTERED, row_id, row["state_version"], payload)
 
 
-def _exec_drift(ctx: Context, server_id: str, old_sha: str, contract: ExecContract) -> dict:
+def _exec_drift(
+    ctx: Context, server_id: str, old_sha: str, contract: ExecContract, alert: bool = True
+) -> dict:
     """계약 해시가 바뀌면 이전 계약과 축별로 비교해 경보를 낸다(호출 차단은 해시 결속이 맡는다)."""
     if old_sha == contract.sha256():
         return {}
@@ -143,9 +145,10 @@ def _exec_drift(ctx: Context, server_id: str, old_sha: str, contract: ExecContra
         "kind": "exec", "server_id": server_id, "axes": result, "widened": widened,
         "summary": exec_drift.summary(result, changed), "package_changes": changed,
     }
-    alerts.raise_alert(
-        ctx.conn, ctx.instance_id, kind="contract_drift", severity="high" if widened else "low",
-        dedup_key=f"contract_drift:exec:{server_id}:{contract.sha256()}", subject=subject)
+    if alert:
+        alerts.raise_alert(
+            ctx.conn, ctx.instance_id, kind="contract_drift", severity="high" if widened else "low",
+            dedup_key=f"contract_drift:exec:{server_id}:{contract.sha256()}", subject=subject)
     return {"exec_drift": {"axes": result, "widened": widened, "package_changes": changed}}
 
 
@@ -174,11 +177,14 @@ def _record_packages(ctx: Context, server_id: str, contract: ExecContract) -> No
         alerts.resolve(ctx.conn, ctx.instance_id, key)
 
 
-def register_local(ctx: Context, server_id: str, contract: ExecContract) -> None:
+def register_local(
+    ctx: Context, server_id: str, contract: ExecContract, *, alert: bool = True
+) -> None:
     """로컬 실행(stdio) 서버를 LiteLLM 없이 승인 대기 상태로 등록한다.
 
     계약 값은 URL 해시가 아니라 실행 계약의 해시와 판본이다. 이미 등록된 로컬 서버에 다시
-    실행하면 계약 값을 갱신하고 상태는 바꾸지 않는다(원격 서버의 재등록과 같다).
+    실행하면 계약 값을 갱신하고 상태는 바꾸지 않는다(원격 서버의 재등록과 같다). ``alert``가
+    거짓이면(승인자가 채택한 판 갱신) 계약 변경 경보를 열지 않고 비교만 기록한다.
     """
     digest, version = contract.sha256(), contract.schema_version
     payload = {
@@ -203,7 +209,7 @@ def register_local(ctx: Context, server_id: str, contract: ExecContract) -> None
             raise ControlError(
                 f"서버 {server_id}는 {existing['status']} 상태라 갱신할 수 없습니다."
             )
-        drift = _exec_drift(ctx, server_id, existing["exec_contract_sha256"], contract)
+        drift = _exec_drift(ctx, server_id, existing["exec_contract_sha256"], contract, alert)
         row = fetchone(
             ctx.conn,
             "UPDATE mint.servers SET exec_contract_sha256 = %s, exec_contract_version = %s"

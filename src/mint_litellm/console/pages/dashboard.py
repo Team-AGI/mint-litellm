@@ -222,11 +222,19 @@ def todo_items(actor: Actor, o: dict, wait: dict) -> list[dict]:
             conn,
             "SELECT count(*) AS n FROM mint.intakes i WHERE i.instance_id = %s"
             " AND i.status IN ('received', 'checking', 'passed', 'indeterminate')"
+            " AND i.revision_of IS NULL"
             " AND NOT EXISTS (SELECT 1 FROM mint.servers s WHERE s.instance_id = i.instance_id"
             " AND s.server_id = i.server_id AND s.status = 'awaiting_approval')",
             (instance,),
         )
         add(intakes["n"], "도입 신청 검토 {n}건", "/intakes")
+        revisions = fetchone(
+            conn,
+            "SELECT count(*) AS n FROM mint.intakes WHERE instance_id = %s"
+            " AND revision_of IS NOT NULL AND status IN ('passed', 'indeterminate')",
+            (instance,),
+        )
+        add(revisions["n"], "판 갱신 검토 {n}건", "/intakes?kind=revision")
     if actor.role == "admin":
         signup = fetchone(
             conn,

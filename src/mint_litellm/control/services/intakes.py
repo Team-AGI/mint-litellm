@@ -1138,6 +1138,11 @@ def _approve(
         if not _pack_ready(ctx, server_id):
             return _defer_approval(ctx, row, decision, reason, valid_until, scope_type, scope_id,
                                    team_id, narrow_network, narrow_file_access)
+        if row.get("revision_of"):  # 판 갱신: 사용 범위는 그대로, 실행·도구 계약만 새 판으로
+            from mint_litellm.control.services import revisions
+
+            return revisions.adopt(ctx, row, decision, reason, second_info, narrow_network,
+                                   narrow_file_access)
         return _approve_local(ctx, row, decision, reason, valid_until, scope_type, scope_id,
                               team_id, second_info, checks, litellm, narrow_network,
                               narrow_file_access)

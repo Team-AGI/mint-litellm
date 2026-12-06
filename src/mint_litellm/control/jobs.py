@@ -62,6 +62,7 @@ KINDS: dict[str, JobKind] = {
     "result_unenforced_scan": JobKind(),
     "token_audience_scan": JobKind(),
     "package_vuln_scan": JobKind(),
+    "upstream_watch": JobKind(),
     "config_secret_scan": JobKind(),
     "key_block_scan": JobKind(),
     "key_block_apply": JobKind(external_write=True),
@@ -324,6 +325,12 @@ def _package_vuln_scan(job: JobContext) -> None:
     vuln.run(job)
 
 
+def _upstream_watch(job: JobContext) -> None:
+    from mint_litellm.control.services import revisions
+
+    revisions.run(job)
+
+
 def _event_partition_maintain(job: JobContext) -> None:
     from mint_litellm.control import event_partitions
 
@@ -414,6 +421,7 @@ HANDLERS: dict[str, Callable[[JobContext], None]] = {
     "result_unenforced_scan": _result_unenforced_scan,
     "token_audience_scan": _token_audience_scan,
     "package_vuln_scan": _package_vuln_scan,
+    "upstream_watch": _upstream_watch,
     "config_secret_scan": _config_secret_scan,
     "key_block_scan": _key_block_scan,
     "key_block_apply": _key_block_apply,
@@ -449,6 +457,7 @@ SCHEDULES: dict[str, Callable[[Any], int]] = {
     "result_unenforced_scan": lambda s: 60,
     "token_audience_scan": lambda s: 60,
     "package_vuln_scan": lambda s: s.vuln_scan_seconds,
+    "upstream_watch": lambda s: s.upstream_watch_seconds,
     "config_secret_scan": lambda s: 3600,  # 1시간(고정)
     "key_block_scan": lambda s: 60,
     "event_partition_maintain": lambda s: 3600,  # 1시간(고정)

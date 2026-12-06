@@ -1,0 +1,33 @@
+{% import "macros.html" as m %}
+<h2>판</h2>
+{% set cur = revisions.current %}
+<dl class="detail">
+  <dt>운영 판</dt><dd>{% if cur %}{{ m.ident(cur.short) }} · {{ cur.source }} · {{ cur.since | when }}{% else %}—{% endif %}</dd>
+</dl>
+{% if actor.role == 'admin' %}
+<div class="actions">
+<form method="post" action="/servers/{{ s.server_id | urlencode }}/revisions/check" class="inline">{{ m.csrf(actor) }}<button type="submit">새 판본 확인</button></form>
+</div>
+{% if revisions.rollback %}
+<details><summary>앞 판으로 되돌리기 · {{ revisions.rollback.short }}</summary>
+<form method="post" action="/servers/{{ s.server_id | urlencode }}/revisions/rollback" class="form">
+{{ m.csrf(actor) }}
+<label>사유<textarea name="reason" required maxlength="500"></textarea></label>
+<p class="muted">가능 기한 {{ revisions.rollback.until | when }}</p>
+<button type="submit">되돌리기</button>
+</form></details>
+{% endif %}
+{% endif %}
+{% if revisions.revisions %}
+<table>
+<thead><tr><th>판</th><th>상태</th><th>신청</th><th>결정</th></tr></thead>
+<tbody>
+{% for r in revisions.revisions %}<tr>
+<td><a href="/intakes/{{ r.intake_id }}">{{ m.ident(r.short) }}</a></td>
+<td>{% if r.decision %}{{ m.badge(L.DECISION, r.decision) }}{% else %}{{ m.badge(L.INTAKE, r.status) }}{% endif %}</td>
+<td>{{ r.requested_by | who }} · {{ r.created_at | when }}</td>
+<td>{% if r.decided_at %}{{ r.decided_by | who }} · {{ r.decided_at | when }}{% else %}—{% endif %}</td>
+</tr>{% endfor %}
+</tbody>
+</table>
+{% endif %}

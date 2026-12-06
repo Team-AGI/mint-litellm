@@ -80,6 +80,8 @@ ROUTE_ROLES: dict[str, str] = {
     "/servers/{server_id}/tools/{operation}": ADMIN,
     "/servers/{server_id}/evidence": ADMIN,
     "/servers/{server_id}/suspend": ADMIN,
+    "/servers/{server_id}/revisions/check": ADMIN,
+    "/servers/{server_id}/revisions/rollback": ADMIN,
     "/servers/{server_id}/resume": ADMIN,
     "/servers/{server_id}/terminate": ADMIN,
     "/servers/{server_id}/relations/{relation_id}/terminate": ADMIN,
