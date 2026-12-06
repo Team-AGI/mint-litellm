@@ -110,6 +110,23 @@
 {% endif %}
 {% endif %}
 
+{% if revision and (pilot or i.status in ('passed', 'indeterminate')) %}
+<h2>선적용</h2>
+{% if pilot %}
+<p>{{ '선적용 중' if pilot.active else '선적용 기간 끝남' }} · 대상 {% for u in pilot.users %}{{ u | who }}{% if not loop.last %}, {% endif %}{% endfor %} · {{ pilot.until | when }}까지 · 호출 {{ pilot.calls }} · 차단 {{ pilot.blocked }}</p>
+{% if actor.role == 'admin' %}<form method="post" action="/intakes/{{ i.id }}/pilot/end" class="inline">{{ m.csrf(actor) }}<button type="submit">선적용 끝내기</button></form>{% endif %}
+{% elif actor.role == 'admin' %}
+<form method="post" action="/intakes/{{ i.id }}/pilot" class="form">
+  {{ m.csrf(actor) }}
+  <div class="row">
+    <label>대상 사용자<input name="users" list="pilot-people" value="{{ '' if revision.origin == 'watch' else (i.requested_by or '') }}" placeholder="사람을 고르십시오"></label>
+    <datalist id="pilot-people">{% for p in people %}<option value="{{ p.user_id }}">{{ p.email }}</option>{% endfor %}</datalist>
+    <label>기간(일)<input type="number" name="days" value="3" min="1" max="14"></label>
+  </div>
+  <div class="actions"><button type="submit">선적용</button></div>
+</form>
+{% endif %}
+{% endif %}
 {% if i.status in ('passed', 'indeterminate', 'failed') %}
 <h2>결정</h2>
 <form method="post" action="/intakes/{{ i.id }}/decision" class="form" id="decision">

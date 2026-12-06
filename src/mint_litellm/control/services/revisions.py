@@ -368,7 +368,135 @@ def adopt(
               "pack_sha256": deployment["pack_sha256"], "intake_id": str(row["id"]),
               "revision": {**change, "action": "adopt", "replaced_tools": replaced}})
     server_domain.register_local(ctx, server_id, contract, alert=False)
+    end_pilot(ctx, server_id, "채택", str(row["id"]))
     return updated
+
+
+# --- 선적용 ------------------------------------------------------------------------------
+
+PILOT_DAYS = 3
+PILOT_MAX_DAYS = 14
+
+
+def pilot(ctx: Context, intake_id: str, users: list[str], days: int = PILOT_DAYS) -> dict:
+    """검사를 마친 판 갱신 신청을 정한 사용자에게만 먼저 적용한다(서버당 하나, ``days``일).
+
+    대상 사용자의 PC는 다음 보고에서 후보 판을 받고, 판정은 그 사용자에게만 후보 계약을
+    승인본으로 본다. 앞 판에서 승인자가 좁힌 실행 권한은 선적용에도 잇는다.
+    """
+    from mint_litellm.control.services import intakes
+
+    require_role(ctx, "intake approve")
+    if not 1 <= int(days) <= PILOT_MAX_DAYS:
+        raise ControlError(f"선적용 기간은 1~{PILOT_MAX_DAYS}일입니다.")
+    with transact(ctx):
+        conn = ctx.conn
+        row = intakes.get(ctx, intake_id, lock=True)
+        server_id = row["server_id"]
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                     (f"{ctx.instance_id}:endpoint-server:{server_id}",))
+        if not row.get("revision_of") or row["status"] not in ("passed", "indeterminate"):
+            raise conflict("검사를 마친 판 갱신 신청만 선적용할 수 있습니다.")
+        base = current(conn, ctx.instance_id, server_id)
+        if base is None or str(base["intake_id"]) != str(row["revision_of"]):
+            raise conflict("운영 중인 판이 바뀌었습니다. 판 갱신을 다시 신청하십시오.")
+        deployment = intakes.deployment_candidate(conn, ctx.instance_id, server_id)
+        if (deployment is None or str(deployment["id"]) != str(row["id"])
+                or not isinstance(deployment["exec_contract"], dict)
+                or not (deployment["pack_sha256"] or deployment["exec_contract"].get("npm"))):
+            raise ControlError("실행 묶음을 준비하는 중입니다.")
+        candidate = ExecContract.model_validate(
+            {k: v for k, v in deployment["exec_contract"].items() if k != "identity_kind"})
+        network, paths = _carry(base["exec_contract"], candidate, None, None)
+        contract = intakes._narrowed(candidate, network, paths)
+        people = sorted({u.strip() for u in users if u and u.strip()})
+        if not people and row["requested_by"] and row["requested_by"] != WATCH_ACTOR:
+            people = [row["requested_by"]]
+        if not people:
+            raise ControlError("선적용할 사용자를 고르십시오.")
+        known = {r["user_id"] for r in fetchall(
+            conn, "SELECT user_id FROM mint.directory_users WHERE instance_id = %s"
+            " AND user_id = ANY(%s) AND gone_at IS NULL", (ctx.instance_id, people))}
+        if set(people) - known:
+            raise ControlError(f"명부에 없는 사용자입니다: {sorted(set(people) - known)[0]}")
+        moved = fetchone(
+            conn,
+            "UPDATE mint.servers SET exec_pilot_sha256 = %s, exec_pilot_contract = %s::jsonb,"
+            " exec_pilot_until = now() + make_interval(days => %s), exec_pilot_users = %s,"
+            " exec_pilot_intake = %s WHERE instance_id = %s AND server_id = %s"
+            " RETURNING id, state_version, exec_pilot_until",
+            (contract.sha256(), json.dumps(contract.document()), int(days), people, row["id"],
+             ctx.instance_id, server_id),
+        )
+        until = moved["exec_pilot_until"]
+        ctx.emit(EventKind.REVISION_PILOT, moved["id"], moved["state_version"],
+                 {"intake_id": str(row["id"]), "server_id": server_id, "action": "start",
+                  "users": people, "until": until.isoformat(), "sha256": contract.sha256(),
+                  "version": version_of(deployment["pack_spec"])})
+        return {"server_id": server_id, "users": people, "until": until}
+
+
+def end_pilot(ctx: Context, server_id: str, reason: str, intake_id: str | None = None) -> bool:
+    """선적용을 끝낸다(``intake_id``가 있으면 그 신청의 선적용일 때만). 끝냈으면 참."""
+    row = fetchone(
+        ctx.conn,
+        "SELECT exec_pilot_intake FROM mint.servers WHERE instance_id = %s AND server_id = %s"
+        " FOR UPDATE", (ctx.instance_id, server_id))
+    running = (row or {}).get("exec_pilot_intake")
+    if running is None or (intake_id is not None and str(running) != str(intake_id)):
+        return False
+    moved = fetchone(
+        ctx.conn,
+        "UPDATE mint.servers SET exec_pilot_sha256 = NULL, exec_pilot_contract = NULL,"
+        " exec_pilot_until = NULL, exec_pilot_users = '{}', exec_pilot_intake = NULL"
+        " WHERE instance_id = %s AND server_id = %s RETURNING id, state_version",
+        (ctx.instance_id, server_id))
+    ctx.emit(EventKind.REVISION_PILOT, moved["id"], moved["state_version"],
+             {"intake_id": str(running), "server_id": server_id, "action": "end",
+              "reason": reason})
+    return True
+
+
+def stop_pilot(ctx: Context, intake_id: str) -> bool:
+    """관리자가 선적용을 끝낸다."""
+    from mint_litellm.control.services import intakes
+
+    require_role(ctx, "intake approve")
+    with transact(ctx):
+        row = intakes.get(ctx, intake_id)
+        if not end_pilot(ctx, row["server_id"], "관리자 종료", str(row["id"])):
+            raise conflict("이 신청은 선적용 중이 아닙니다.")
+    return True
+
+
+def pilot_status(conn: Any, instance: str, intake: dict) -> dict | None:
+    """이 판 갱신 신청의 선적용(대상·끝 시각·기간 중 대상 사용자의 호출·차단 수). 없으면 None."""
+    from mint_litellm.control import usage_reader
+
+    server = fetchone(
+        conn,
+        "SELECT exec_pilot_users, exec_pilot_until, exec_pilot_intake FROM mint.servers"
+        " WHERE instance_id = %s AND server_id = %s",
+        (instance, intake["server_id"]),
+    )
+    if not server or str(server.get("exec_pilot_intake")) != str(intake["id"]):
+        return None
+    started = fetchone(
+        conn,
+        "SELECT inserted_at FROM mint.events WHERE instance_id = %s AND kind = %s"
+        " AND payload ->> 'intake_id' = %s AND payload ->> 'action' = 'start'"
+        " ORDER BY inserted_at DESC LIMIT 1",
+        (instance, EventKind.REVISION_PILOT.value, str(intake["id"])),
+    )
+    since = started["inserted_at"] if started else datetime.now(UTC)
+    calls = blocked = 0
+    for user in server["exec_pilot_users"]:
+        for r in usage_reader.read_ledger(conn, instance, since, datetime.now(UTC), user):
+            if r["server_id"] == intake["server_id"]:
+                calls, blocked = calls + int(r["calls"]), blocked + int(r["blocked"])
+    return {"users": list(server["exec_pilot_users"]), "until": server["exec_pilot_until"],
+            "active": server["exec_pilot_until"] > datetime.now(UTC), "since": since,
+            "calls": calls, "blocked": blocked}
 
 
 def rollback(ctx: Context, server_id: str, reason: str) -> dict:

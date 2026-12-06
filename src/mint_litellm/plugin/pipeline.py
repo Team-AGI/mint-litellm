@@ -264,20 +264,28 @@ def state_results(
             transport=server.transport,
             auth_type=server.auth_type,
             identity_kind=server.identity_kind,
-            exec_contract_sha256=approved_exec(server, resolved, snapshot.now),
+            exec_contract_sha256=approved_exec(server, resolved, snapshot.now, principal),
             exec_contract_version=server.exec_contract_version,
         ):
             results.append(StageResult.stop(Reason.SERVER_IDENTITY_MISMATCH))
     return results
 
 
-def approved_exec(server: Any, resolved: ResolvedServer, now: datetime) -> str | None:
+def approved_exec(
+    server: Any, resolved: ResolvedServer, now: datetime, principal: Principal | None = None
+) -> str | None:
     """서버의 승인 실행 계약 해시. 판 갱신을 채택·되돌린 직후 PC가 아직 직전 계약으로 보고하면
-    유예 시각까지만 그 계약을 승인본으로 본다(PC가 다음 보고로 새 계약을 받을 때까지)."""
-    if (resolved.exec_contract_sha256 is not None
-            and resolved.exec_contract_sha256 == server.exec_previous_sha256
+    유예 시각까지만 그 계약을 승인본으로 본다(PC가 다음 보고로 새 계약을 받을 때까지). 선적용
+    중이면 대상 사용자에게만 후보 계약을 승인본으로 본다."""
+    reported = resolved.exec_contract_sha256
+    if (reported is not None and reported == server.exec_previous_sha256
             and server.exec_previous_until is not None and now < server.exec_previous_until):
-        return resolved.exec_contract_sha256
+        return reported
+    if (reported is not None and reported == server.exec_pilot_sha256
+            and server.exec_pilot_until is not None and now < server.exec_pilot_until
+            and principal is not None and principal.principal_type is PrincipalType.USER
+            and principal.principal_id in server.exec_pilot_users):
+        return reported
     return server.exec_contract_sha256
 
 
@@ -810,7 +818,7 @@ def build_policy_input(
         server_doc["exec_contract_version"] = resolved.exec_contract_version
     if server is not None and server.exec_contract_sha256 is not None:
         # 서버 행에 등록된 승인 대상 실행 계약. 보고된 계약과의 대조는 정책 규칙이 한다.
-        server_doc["exec_approved_sha256"] = approved_exec(server, resolved, now)
+        server_doc["exec_approved_sha256"] = approved_exec(server, resolved, now, principal)
     if is_builtin_server(resolved.server_id):
         # 하네스 내장 도구의 가상 서버는 서버 행이 없지만 미등록 서버가 아니다. 고정 실행 계약을
         # 승인본으로 두어 로컬 서버 규칙(POL-R-18·R-20)에 걸리지 않게 하고, 통제는 거부·호출별

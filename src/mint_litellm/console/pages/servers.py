@@ -279,6 +279,24 @@ def check_revision(server_id: str, request: Request, actor: Actor = Depends(page
     return RedirectResponse(f"/servers/{server_id}?ok=revision_{found.get('code', 'none')}", 303)
 
 
+@router.post("/intakes/{intake_id}/pilot")
+def pilot_revision(
+    intake_id: str, request: Request, users: str = Form(""), days: int = Form(3),
+    actor: Actor = Depends(page_actor),
+):
+    """판 갱신 신청을 정한 사용자에게 먼저 적용한다(쉼표·공백으로 여러 명)."""
+    return act(actor, lambda: revisions.pilot(actor.ctx, intake_id, users.replace(",", " ").split(),
+                                              days),
+               "revision_pilot", f"/intakes/{intake_id}",
+               lambda **kw: intake_page(request, actor, intake_id, **kw))
+
+
+@router.post("/intakes/{intake_id}/pilot/end")
+def end_pilot_revision(intake_id: str, request: Request, actor: Actor = Depends(page_actor)):
+    return act(actor, lambda: revisions.stop_pilot(actor.ctx, intake_id), "revision_pilot_ended",
+               f"/intakes/{intake_id}", lambda **kw: intake_page(request, actor, intake_id, **kw))
+
+
 @router.post("/servers/{server_id}/revisions/rollback")
 def rollback_revision(
     server_id: str, request: Request, reason: str = Form(""),
@@ -1189,6 +1207,8 @@ def intake_page(
         "job_error": intake_job_error(actor.conn, actor.instance, intake),
         "decision_form": decision_form or {},
         "revision": revisions.describe(actor.conn, actor.instance, intake),
+        "pilot": revisions.pilot_status(actor.conn, actor.instance, intake)
+        if intake.get("revision_of") else None,
         "hold": hold,
         "provider_blocked": provider_blocked,
         # 화면에 「통과」로 보이는 것만 센다(위험 발견이 있는 코드 검사는 「검토 필요」로 따로 센다)

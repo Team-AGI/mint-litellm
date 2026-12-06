@@ -151,6 +151,29 @@ def test_the_previous_contract_is_accepted_only_until_the_handover_ends(tmp_path
     assert calls[0]["server"]["exec_approved_sha256"] == adopted
 
 
+def test_a_pilot_contract_is_accepted_only_for_its_users_until_it_ends(tmp_path):
+    from datetime import timedelta
+
+    from plugin_helpers import NOW
+
+    running = "a" * 64
+    pilot = stdio_row(exec_contract_sha256=running, exec_pilot_sha256=EXEC,
+                      exec_pilot_until=NOW + timedelta(days=1), exec_pilot_users=("u-1",))
+    calls = []
+    mine = decide(harness(tmp_path, snapshot(server=pilot), evaluate=evaluator(calls=calls)),
+                  resolved=stdio_resolved(), principal=user_principal(user_id="u-1"))
+    assert mine.allowed, mine.error
+    assert calls[0]["server"]["exec_approved_sha256"] == EXEC
+    other = decide(harness(tmp_path, snapshot(server=pilot)), resolved=stdio_resolved(),
+                   principal=user_principal(user_id="u-2"))
+    assert other.error.code == "MINT-SERVER-IDENTITY-MISMATCH"  # 대상이 아닌 사람은 운영 판만
+    ended = stdio_row(exec_contract_sha256=running, exec_pilot_sha256=EXEC,
+                      exec_pilot_until=NOW - timedelta(minutes=1), exec_pilot_users=("u-1",))
+    late = decide(harness(tmp_path, snapshot(server=ended)), resolved=stdio_resolved(),
+                  principal=user_principal(user_id="u-1"))
+    assert late.error.code == "MINT-SERVER-IDENTITY-MISMATCH"
+
+
 def test_a_remote_call_keeps_its_url_hash_and_sends_no_execution_contract(tmp_path):
     calls = []
     outcome = decide(harness(tmp_path, evaluate=evaluator(calls=calls)))

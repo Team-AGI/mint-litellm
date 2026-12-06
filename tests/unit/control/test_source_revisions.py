@@ -153,6 +153,60 @@ def test_a_revision_older_than_the_keep_window_cannot_be_rolled_back(seeded, mon
         world.call(revisions.rollback, server_id="pyg", reason="늦은 되돌림")
 
 
+def staff(world, user=ep.USER):
+    world.conn.execute(
+        "INSERT INTO mint.directory_users (instance_id, user_id, email, litellm_role, team_ids)"
+        " VALUES (%s, %s, %s, 'internal_user', '[]') ON CONFLICT DO NOTHING",
+        (ep.INSTANCE, user, f"{user}@example.test"))
+
+
+def test_a_pilot_gives_the_candidate_only_to_its_users_and_ends_when_adopted(seeded):
+    world = seeded
+    ep.approved_local(world)
+    second = ep.submit(world, newer())
+    checked(world, second)
+    staff(world)
+    with pytest.raises(ControlError, match="1~14일"):
+        world.call(revisions.pilot, intake_id=str(second), users=[], days=30)
+    with pytest.raises(ControlError, match="명부에 없는"):
+        world.call(revisions.pilot, intake_id=str(second), users=["nobody"])
+    started = world.call(revisions.pilot, intake_id=str(second), users=[])  # 기본은 신청자
+    assert started["users"] == [ep.USER]
+    server = world.server("pyg")
+    assert server["exec_pilot_users"] == [ep.USER]
+    assert str(server["exec_pilot_intake"]) == str(second)
+    (row,) = ep.scope(world)
+    assert row[1] == NEW  # 대상 사용자의 PC는 후보 판을 받는다
+    status = revisions.pilot_status(world.conn, ep.INSTANCE, world.intake(second))
+    assert status["active"] and status["users"] == [ep.USER] and status["calls"] == 0
+    assert world.events("revision_pilot")[-1]["payload"]["action"] == "start"
+    world.decide(str(second), "approve")  # 채택하면 선적용은 끝나고 모두 새 운영 판을 받는다
+    server = world.server("pyg")
+    assert server["exec_pilot_intake"] is None and server["exec_pilot_users"] == []
+    assert world.events("revision_pilot")[-1]["payload"]["action"] == "end"
+    (row,) = ep.scope(world)
+    assert row[1] == NEW
+
+
+def test_ending_or_rejecting_a_pilot_returns_its_users_to_the_running_version(seeded):
+    world = seeded
+    ep.approved_local(world)
+    second = ep.submit(world, newer())
+    checked(world, second)
+    staff(world)
+    world.call(revisions.pilot, intake_id=str(second), users=[ep.USER], days=2)
+    world.call(revisions.stop_pilot, intake_id=str(second))
+    (row,) = ep.scope(world)
+    assert row[1] == ep.HEX
+    with pytest.raises(ControlError, match="선적용 중이 아닙니다"):
+        world.call(revisions.stop_pilot, intake_id=str(second))
+    world.call(revisions.pilot, intake_id=str(second), users=[ep.USER])
+    world.decide(str(second), "reject", reason="필요 없음")
+    assert world.server("pyg")["exec_pilot_intake"] is None
+    (row,) = ep.scope(world)
+    assert row[1] == ep.HEX
+
+
 # --- 상류 판정(DB 없음) ------------------------------------------------------------------
 
 
