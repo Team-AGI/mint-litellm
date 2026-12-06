@@ -1436,6 +1436,10 @@ def decide_intake(
             actor, intake_id, body)
 
     ok = "intake_rejected" if decision == "reject" else "intake_approved"
+    if decision == "approve" and fetchone(
+            actor.conn, "SELECT 1 AS x FROM mint.intakes WHERE instance_id = %s AND id::text = %s"
+            " AND revision_of IS NOT NULL", (actor.instance, intake_id)):
+        ok = "revision_adopted"
     if decision == "except" and separation_enforced(actor.ctx.operator):
         ok = "exception_requested"
     return act(

@@ -804,6 +804,7 @@ NOTICES = {
     "resumed": "서버를 재개했습니다.",
     "revision_created": "새 판본의 판 갱신 신청을 만들고 검사를 시작했습니다.",
     "revision_none": "새 판본이 없습니다.",
+    "revision_adopted": "새 판을 채택했습니다. PC는 다음 보고 때 새 판을 받습니다.",
     "revision_pending": "새 판본은 이미 검토 중이거나 거부되었습니다.",
     "revision_unreachable": "상류를 확인하지 못했습니다. 잠시 뒤 다시 시도하십시오.",
     "revision_rolled_back": "앞 판으로 되돌렸습니다. PC는 다음 보고 때 앞 판을 받습니다.",

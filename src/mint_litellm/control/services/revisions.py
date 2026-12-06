@@ -234,8 +234,13 @@ def create(
             "SELECT 1 AS x FROM mint.intakes i JOIN mint.deployment_contracts d"
             " ON d.instance_id = i.instance_id AND d.id = i.id WHERE i.instance_id = %s"
             " AND i.server_id = %s AND i.revision_of IS NOT NULL AND i.decision = 'rejected'"
-            " AND d.pack_spec ->> 'version' = %s",
-            (ctx.instance_id, server_id, version),
+            " AND d.pack_spec ->> 'version' = %s UNION ALL"
+            # 채택했다가 앞 판으로 되돌린 판본도 거부한 것으로 본다
+            " SELECT 1 FROM mint.events WHERE instance_id = %s AND kind = %s"
+            " AND payload ->> 'server_id' = %s AND payload -> 'revision' ->> 'action' = 'rollback'"
+            " AND payload -> 'revision' ->> 'from' = %s",
+            (ctx.instance_id, server_id, version, ctx.instance_id,
+             EventKind.DEPLOYMENT_CONTRACT_APPROVED.value, server_id, version),
         ):
             return None
         spec = respec(base["pack_spec"], version, fetch)

@@ -108,6 +108,9 @@ def test_a_revision_can_be_rolled_back_once_within_the_keep_window(seeded):
                         (first,))
     assert world.server("pyg")["exec_contract_sha256"] == original["exec_contract_sha256"]
     assert revisions.current(world.conn, ep.INSTANCE, "pyg")["pack_spec"]["version"] == "0.3.1"
+    again = world.call(revisions.create, server_id="pyg", version="0.4.0",
+                       requested_by=revisions.WATCH_ACTOR, skip_rejected=True)
+    assert again is None  # 되돌린 판본은 감시가 다시 올리지 않는다
     third = ep.submit(world, newer("0.4.1"))  # 되돌린 뒤에도 같은 서버의 판 갱신을 받는다
     assert world.intake(third)["revision_of"] == second
     (row,) = ep.scope(world)
