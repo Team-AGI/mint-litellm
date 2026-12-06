@@ -317,15 +317,17 @@ def test_times_are_shown_in_the_local_zone_but_json_keeps_the_iso_value(
         pytest.skip("tzset 없음")
     monkeypatch.setenv("TZ", "Asia/Seoul")
     mint_kit.time.tzset()
+    day = INTAKES[0]["created_at"][:10]
+    created = INTAKES[1]["created_at"]
     try:
-        assert mint_kit.when("2026-11-30T07:11:00Z") == "2026-11-30 16:11"
-        assert mint_kit.when("2026-11-30T07:11:00+00:00") == "2026-11-30 16:11"
-        assert mint_kit.when("2026-11-30T07:11:00") == "2026-11-30 07:11"  # 시간대 없는 값
+        assert mint_kit.when(f"{day}T07:11:00Z") == f"{day} 16:11"
+        assert mint_kit.when(f"{day}T07:11:00+00:00") == f"{day} 16:11"
+        assert mint_kit.when(f"{day}T07:11:00") == f"{day} 07:11"  # 시간대 없는 값
         assert mint_kit.when(None) == "" and mint_kit.when("가나다") == "가나다"
         code, out, _ = run(capsys, "request", "show", "9d8e")
-        assert "2026-11-20 10:00" in out
+        assert f"{created[:10]} 10:00" in out
         code, out, _ = run(capsys, "request", "list", "--json")
-        assert "2026-11-20T01:00:00Z" in out
+        assert created in out
     finally:
         monkeypatch.delenv("TZ")
         mint_kit.time.tzset()
