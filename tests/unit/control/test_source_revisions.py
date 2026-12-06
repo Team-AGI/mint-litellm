@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import ControlError
-from mint_litellm.control.services import revisions
+from mint_litellm.control.services import intakes, revisions
 from mint_litellm.types.exec_contract import ExecContract
 
 from . import test_endpoint_intake as ep
@@ -57,6 +57,8 @@ def test_a_new_version_of_an_approved_server_becomes_its_revision_request(seeded
     ep.fails(world, "server request in progress", newer("0.5.0"))  # 열린 판 갱신은 하나
     other = ep.payload(spec={**ep.payload()["spec"], "name": "other-mcp", "version": "1.0.0"})
     ep.fails(world, "server already registered", other)  # 다른 출처는 판 갱신이 아니다
+    listed = {r["id"]: r for r in world.call(intakes.list_intakes)}
+    assert listed[second]["revision_of"] == first  # 신청 목록의 「판 갱신」 탭이 쓴다
     info = revisions.describe(world.conn, ep.INSTANCE, row)
     assert (info["from"], info["to"], info["origin"]) == ("0.3.1", "0.4.0", "request")
     assert info["compare_url"] == "https://pypi.org/project/pyghidra-mcp/#history"
