@@ -455,7 +455,7 @@ h1 .badge { font-size: 13px; }
 .todo .banner.warn { background: var(--tone-alert); color: var(--wait); }
 .todo .banner.ok { background: var(--tone-restrict); }
 .todo .banner .button { border-color: transparent; background: var(--bg); box-shadow: 0 1px 2px rgb(16 24 40 / .08); }
-.tiles .strip { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; border: 0; background: none; box-shadow: none; overflow: visible; }
+.tiles .strip { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 14px; border: 0; background: none; box-shadow: none; overflow: visible; }
 .tiles .strip .stat { --tile: linear-gradient(135deg, var(--g1a), var(--g1b)); justify-content: center; gap: 4px; min-height: 104px; margin: 0; padding: 18px 20px; border: 0; border-radius: var(--radius); background: var(--tile); color: var(--on-accent); }
 .tiles .strip .stat:nth-child(4n + 2) { --tile: linear-gradient(135deg, var(--g2a), var(--g2b)); }
 .tiles .strip .stat:nth-child(4n + 3) { --tile: linear-gradient(135deg, var(--g4a), var(--g4b)); }
