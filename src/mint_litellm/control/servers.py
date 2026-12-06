@@ -221,9 +221,11 @@ def register_local(
             ctx.conn,
             "UPDATE mint.servers SET exec_contract_sha256 = %s, exec_contract_version = %s,"
             " exec_previous_sha256 = %s, exec_previous_until = CASE WHEN %s"
-            " THEN now() + make_interval(secs => %s) END WHERE id = %s RETURNING state_version",
+            " THEN now() + make_interval(secs => %s) END,"
+            " local_tools_since = CASE WHEN %s THEN now() + make_interval(secs => %s)"
+            " ELSE local_tools_since END WHERE id = %s RETURNING state_version",
             (digest, version, previous if handover else None, handover, HANDOVER_SECONDS,
-             existing["id"]),
+             handover, HANDOVER_SECONDS, existing["id"]),
         )
         ctx.emit(EventKind.SERVER_REGISTERED, existing["id"], row["state_version"],
                  {**payload, "updated": True, **drift})

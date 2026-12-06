@@ -198,6 +198,7 @@ def test_ending_or_rejecting_a_pilot_returns_its_users_to_the_running_version(se
     world.call(revisions.stop_pilot, intake_id=str(second))
     (row,) = ep.scope(world)
     assert row[1] == ep.HEX
+    assert world.server("pyg")["local_tools_since"] is not None  # 후보 판 목록은 비교하지 않는다
     with pytest.raises(ControlError, match="선적용 중이 아닙니다"):
         world.call(revisions.stop_pilot, intake_id=str(second))
     world.call(revisions.pilot, intake_id=str(second), users=[ep.USER])
