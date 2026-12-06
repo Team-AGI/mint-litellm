@@ -27,7 +27,8 @@ def test_every_screen_renders_for_every_role(world, role, path):
     response = client.get(path)
     assert response.status_code == 200, response.text[:300]
     assert "text/html" in response.headers["content-type"]
-    assert "MINT 관리자 콘솔" in re.sub(r"<[^>]+>", "", response.text)
+    assert 'aria-label="MINT"' in response.text
+    assert "관리자 콘솔" in re.sub(r"<[^>]+>", "", response.text)
 
 
 def test_the_login_page_renders_without_a_session(world):
