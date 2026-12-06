@@ -78,6 +78,11 @@ def test_adopting_a_revision_swaps_the_contracts_and_keeps_the_approval(seeded):
                        (second,))
     assert server["status"] == "approved"
     assert server["exec_contract_sha256"] == adopted["exec_contract_sha256"]
+    running = fetchone(world.conn, "SELECT exec_contract_sha256 FROM mint.deployment_contracts"
+                       " WHERE id = %s", (first,))["exec_contract_sha256"]
+    # PC가 새 계약을 받을 때까지 직전 계약도 받는다
+    assert server["exec_previous_sha256"] == running
+    assert server["exec_previous_until"] is not None
     approvals = fetchall(world.conn, "SELECT id, status FROM mint.approvals")
     assert [(str(a["id"]), a["status"]) for a in approvals] == [(result["approval_id"], "active")]
     assert len(fetchall(world.conn, "SELECT id FROM mint.usage_relations")) == 1

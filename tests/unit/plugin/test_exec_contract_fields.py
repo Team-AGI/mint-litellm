@@ -125,6 +125,32 @@ def test_a_stdio_call_carries_the_contract_to_the_policy_input_and_the_event(tmp
     assert event.missing_reasons["resolved_url_sha256"] == "not_applicable"
 
 
+def test_the_previous_contract_is_accepted_only_until_the_handover_ends(tmp_path):
+    """판 갱신 채택 직후 PC가 아직 직전 계약으로 보고하면 유예 시각까지만 승인본으로 본다."""
+    from datetime import timedelta
+
+    from plugin_helpers import NOW
+
+    adopted = "a" * 64
+    calls = []
+    row = stdio_row(exec_contract_sha256=adopted, exec_previous_sha256=EXEC,
+                    exec_previous_until=NOW + timedelta(minutes=30))
+    outcome = decide(harness(tmp_path, snapshot(server=row), evaluate=evaluator(calls=calls)),
+                     resolved=stdio_resolved())
+    assert outcome.allowed, outcome.error
+    assert calls[0]["server"]["exec_approved_sha256"] == EXEC
+    expired = stdio_row(exec_contract_sha256=adopted, exec_previous_sha256=EXEC,
+                        exec_previous_until=NOW - timedelta(minutes=1))
+    late = decide(harness(tmp_path, snapshot(server=expired)), resolved=stdio_resolved())
+    assert late.error.code == "MINT-SERVER-IDENTITY-MISMATCH"  # 유예가 지나면 막는다
+    calls = []  # 새 계약으로 보고하면 유예와 상관없이 새 계약이 승인본이다
+    row = stdio_row(exec_contract_sha256=adopted, exec_previous_sha256=EXEC,
+                    exec_previous_until=NOW + timedelta(minutes=30))
+    decide(harness(tmp_path, snapshot(server=row), evaluate=evaluator(calls=calls)),
+           resolved=stdio_resolved(exec_contract_sha256=adopted))
+    assert calls[0]["server"]["exec_approved_sha256"] == adopted
+
+
 def test_a_remote_call_keeps_its_url_hash_and_sends_no_execution_contract(tmp_path):
     calls = []
     outcome = decide(harness(tmp_path, evaluate=evaluator(calls=calls)))
