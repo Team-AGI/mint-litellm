@@ -2,12 +2,13 @@
 
 import csv
 import io
+import os
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import Response
+from fastapi.responses import RedirectResponse, Response
 
 from mint_litellm.console import api, compare, labels, pack_view
 from mint_litellm.console.core import Actor, page_actor, require_csrf
@@ -15,7 +16,7 @@ from mint_litellm.console.labels import Status
 from mint_litellm.console.pages import intake_submission
 from mint_litellm.console.pages.common import act, person_label, person_names, server_display
 from mint_litellm.console.templating import local_time, render
-from mint_litellm.control import intake_checks, source_scan, usage_reader
+from mint_litellm.control import intake_checks, source_scan, stage2_config, usage_reader
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import AdminCode, AdminError, ControlError
 from mint_litellm.control.operators import separation_enforced
@@ -23,7 +24,7 @@ from mint_litellm.control.services import call_review as review_service
 from mint_litellm.control.services import contracts as contract_service
 from mint_litellm.control.services import denials as denial_service
 from mint_litellm.control.services import evidence as evidence_service
-from mint_litellm.control.services import exception_holds, local_intakes, reads
+from mint_litellm.control.services import exception_holds, local_intakes, reads, revisions
 from mint_litellm.control.services import intake_inspections as inspection_service
 from mint_litellm.control.services import intakes as intake_service
 from mint_litellm.control.services import relations as relation_service
@@ -251,8 +252,41 @@ def server_page(
         )
         if row["identity_kind"] == "stdio" and tab == "overview"
         else None,
+        "revisions": revisions.history(actor.conn, actor.instance, server_id)
+        if row["identity_kind"] == "stdio" and row["status"] == "approved" and tab == "overview"
+        else None,
     }
     return render(request, "server_detail.html", ctx, actor=actor, status=status)
+
+
+@router.post("/servers/{server_id}/revisions/check")
+def check_revision(server_id: str, request: Request, actor: Actor = Depends(page_actor)):
+    """상류의 새 판본을 지금 확인한다. 있으면 판 갱신 신청을 만들고 그 신청으로 보낸다."""
+    found: dict = {}
+
+    def action():
+        mode = stage2_config.watch_mode(os.environ.get("MINT_UPSTREAM_WATCH_MODE"))
+        found.update(revisions.check(
+            actor.ctx, server_id, mode,
+            requested_by=actor.ctx.operator.user_id or actor.ctx.operator.name))
+
+    response = act(actor, action, "revision_none", f"/servers/{server_id}",
+                   lambda **kw: server_page(request, actor, server_id, **kw))
+    if response.status_code != 303:
+        return response
+    if found.get("created"):
+        return RedirectResponse(f"/intakes/{found['created']}?ok=revision_created", 303)
+    return RedirectResponse(f"/servers/{server_id}?ok=revision_{found.get('code', 'none')}", 303)
+
+
+@router.post("/servers/{server_id}/revisions/rollback")
+def rollback_revision(
+    server_id: str, request: Request, reason: str = Form(""),
+    actor: Actor = Depends(page_actor),
+):
+    return act(actor, lambda: revisions.rollback(actor.ctx, server_id, reason),
+               "revision_rolled_back", f"/servers/{server_id}",
+               lambda **kw: server_page(request, actor, server_id, **kw))
 
 
 def relation_proofs(actor: Actor, relations: list[dict]) -> dict[str, str]:
@@ -571,7 +605,11 @@ STALL = timedelta(hours=24)
 def intakes_page(request: Request, actor: Actor, error=None, status=200):
     wanted = request.query_params.get("status") or ""
     source = request.query_params.get("source") or ""
+    kind = "revision" if request.query_params.get("kind") == "revision" else ""
     rows = intake_service.list_intakes(actor.ctx)
+    revision_count = sum(1 for r in rows if r.get("revision_of"))
+    if kind:
+        rows = [r for r in rows if r.get("revision_of")]
     source_counts = {k: sum(1 for r in rows if r["source"] == k) for k in labels.SOURCE}
     if source in labels.SOURCE:
         rows = [r for r in rows if r["source"] == source]
@@ -604,6 +642,8 @@ def intakes_page(request: Request, actor: Actor, error=None, status=200):
         "wanted": wanted,
         "source": source,
         "sources": [(k, labels.SOURCE[k], n) for k, n in source_counts.items() if n],
+        "kind": kind,
+        "revision_count": revision_count,
         "error": error,
         "total": len(rows),
         "funnel": funnel,
@@ -1148,6 +1188,7 @@ def intake_page(
         "retry": intake_service.retry_state(actor.conn, actor.instance, intake),
         "job_error": intake_job_error(actor.conn, actor.instance, intake),
         "decision_form": decision_form or {},
+        "revision": revisions.describe(actor.conn, actor.instance, intake),
         "hold": hold,
         "provider_blocked": provider_blocked,
         # 화면에 「통과」로 보이는 것만 센다(위험 발견이 있는 코드 검사는 「검토 필요」로 따로 센다)

@@ -14,6 +14,7 @@
 <button type="submit">신청 철회</button>
 </form></details>
 {% endif %}
+{% if revision %}<div class="banner" role="status">판 갱신 · 운영 판 {{ m.ident(revision.from_short) }} → 새 판 {{ m.ident(revision.to_short) }} · {{ '상류 감시' if revision.origin == 'watch' else '신청' }}{% if revision.compare_url %} · <a href="{{ revision.compare_url }}" target="_blank" rel="noopener">바뀐 내용</a>{% endif %}</div>{% endif %}
 {% if i.decision == 'withdrawn' %}<div class="effect">철회된 신청입니다. 사유: {{ i.decision_reason }} · 승인이나 사용 권한은 부여되지 않았습니다.</div>{% endif %}
 {% if server_url %}<p>{{ server_url }}</p>{% endif %}<p>MCP 서버 식별자 {{ m.ident(i.server_id) }} <button type="button" class="copy" data-copy="{{ i.server_id }}">복사</button></p>
 {% if auth_needed %}<div class="banner" role="status">이 원격 서버는 로그인(OAuth)이나 토큰이 있어야 응답합니다. 인증 없이 승인하면 직원 PC에 도구가 보이지 않습니다. LiteLLM 콘솔의 MCP 서버 설정에서 인증을 등록한 뒤 재검사하십시오. <a class="button" href="/litellm/open" hx-boost="false" target="_blank" rel="noopener">LiteLLM 콘솔 열기</a></div>{% endif %}
@@ -115,7 +116,9 @@
   {{ m.csrf(actor) }}<input type="hidden" name="state_version" value="{{ i.state_version }}">
   {% set target = decision_form.scope_id if decision_form.scope_id is defined else default_target %}
   {% set pick = i.source == 'operator' and not target %}
-  <p class="muted">승인하면: {{ '대상을 고르십시오' if pick else ((decision_form.scope_id or requester_name or target) or '—') }} · {{ (decision_form.valid_days ~ '일') if decision_form.valid_days else '기한 없음' }}</p>
+  {% if revision %}<p class="muted">채택하면: {{ revision.to_short }}으로 교체 · 승인 대상·기한 유지</p>
+  <details{% if error %} open{% endif %}><summary>추가 설정</summary>
+  {% else %}<p class="muted">승인하면: {{ '대상을 고르십시오' if pick else ((decision_form.scope_id or requester_name or target) or '—') }} · {{ (decision_form.valid_days ~ '일') if decision_form.valid_days else '기한 없음' }}</p>
   <details{% if error or pick %} open{% endif %}><summary>추가 설정</summary>
   <div class="row">
     <label>대상 구분<select name="scope_type"><option value="user"{% if decision_form.scope_type == "user" %} selected{% endif %}>사용자</option><option value="key"{% if decision_form.scope_type == "key" %} selected{% endif %}>키</option><option value="team"{% if decision_form.scope_type == "team" %} selected{% endif %}>팀</option></select></label>
@@ -123,6 +126,7 @@
     <datalist id="people">{% for p in people %}<option value="{{ p.user_id }}">{{ p.email }}</option>{% endfor %}{% for t in teams %}<option value="{{ t.team_id }}">팀 · {{ t.members }}</option>{% endfor %}</datalist>
     <label>유효 기간(일)<input type="number" name="valid_days" value="{{ decision_form.valid_days if decision_form.valid_days is not none and decision_form.valid_days is defined else '' }}" placeholder="기한 없음" min="1" max="365"></label>
   </div>
+  {% endif %}
   {% if pack and pack.ready %}
   <fieldset><legend>실행 권한 좁히기</legend>
     <label>네트워크<select name="narrow_network">{% for value, text in pack.network_choices %}<option value="{{ value }}">{{ text }}</option>{% endfor %}</select></label>
@@ -132,7 +136,7 @@
   <label>사유(선택)<textarea name="reason" maxlength="500">{{ decision_form.reason or "" }}</textarea></label>
   </details>
   <div class="actions">
-    <button type="submit" name="decision" value="approve" class="primary"{% if provider_blocked %} disabled title="제공자를 먼저 허용하십시오"{% endif %}>승인</button>
+    <button type="submit" name="decision" value="approve" class="primary"{% if provider_blocked %} disabled title="제공자를 먼저 허용하십시오"{% endif %}>{{ '새 판 채택' if revision else '승인' }}</button>
     <button type="submit" name="decision" value="reject">거부</button>
   </div>
 </form>

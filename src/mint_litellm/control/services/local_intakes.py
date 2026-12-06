@@ -255,6 +255,17 @@ def submit_operator(ctx, user: str, form: dict, owner: str | None = None) -> tup
         server = fetchone(conn, "SELECT id, status, identity_kind FROM mint.servers"
                           " WHERE instance_id = %s AND server_id = %s FOR UPDATE",
                           (ctx.instance_id, sid))
+        if server and server["identity_kind"] == "stdio" and server["status"] == "approved":
+            from mint_litellm.control.services import revisions
+
+            base = revisions.current(conn, ctx.instance_id, sid)
+            same = base and all((base["pack_spec"] or {}).get(k) == spec.get(k)
+                                for k in ("index", "name", *(("git",) if spec["index"] == "git"
+                                                             else ())))
+            if same:  # 같은 출처의 다른 판본: 판 갱신 신청(같은 판본이면 아래에서 거절)
+                made = revisions.create(ctx, sid, spec["version"], requested_by=user)
+                if made:
+                    return made, False
         if server:
             prior = fetchone(conn, "SELECT i.id, i.status, i.state_version, i.requested_by,"
                              " d.sha256 FROM mint.intakes i LEFT JOIN mint.deployment_contracts d"

@@ -36,6 +36,13 @@ def _required_key(env: Mapping[str, str], name: str) -> bytes:
     return key
 
 
+def watch_mode(raw: str | None) -> str:
+    value = (raw or "").strip().lower() or "tags"
+    if value not in ("tags", "head"):
+        raise ControlError(f"MINT_UPSTREAM_WATCH_MODE는 tags 또는 head여야 합니다: {raw!r}")
+    return value
+
+
 def _seconds(env: Mapping[str, str], name: str, default: int, minimum: int = 1) -> int:
     raw = env.get(name)
     if raw is None or not raw.strip():
@@ -213,6 +220,9 @@ class Stage2Settings:
     # 알려진 취약점 조회(OSV 형식 API): 주소, 조회 주기, 요청 제한 시간(초). 기본값은 MINT가 채운다.
     vuln_feed_url: str = "https://api.osv.dev"
     vuln_scan_seconds: int = 900
+    # 로컬 서버 상류 감시: 주기(초)와 저장소 서버의 기준(tags=정식 태그, head=기본 브랜치 머리)
+    upstream_watch_seconds: int = 21600
+    upstream_watch_mode: str = "tags"
     # 전이 의존성을 구하는 deps.dev 형식 API 주소. 빈 값이면 의존 패키지는 조회하지 않는다.
     deps_graph_url: str = "https://api.deps.dev"
     instance_mismatch_grace_seconds: int = 900
@@ -272,6 +282,8 @@ class Stage2Settings:
             vuln_feed_url=_feed_url(env.get("MINT_VULN_FEED_URL")),
             deps_graph_url=_graph_url(env.get("MINT_DEPS_GRAPH_URL")),
             vuln_scan_seconds=_seconds(env, "MINT_VULN_SCAN_SECONDS", 900, 60),
+            upstream_watch_seconds=_seconds(env, "MINT_UPSTREAM_WATCH_SECONDS", 21600, 300),
+            upstream_watch_mode=watch_mode(env.get("MINT_UPSTREAM_WATCH_MODE")),
             instance_mismatch_grace_seconds=_seconds(
                 env, "MINT_INSTANCE_MISMATCH_GRACE_SECONDS", 900, 0),
             org_meta_key=(env.get("MINT_ORG_META_KEY") or "").strip() or "mint_org",

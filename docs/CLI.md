@@ -239,6 +239,8 @@ HMAC 키를 교체하려면 새 키를 `MINT_EXPORT_HMAC_KEY`, 옛 키를 `MINT_
 | `MINT_VULN_FEED_URL` | 알려진 취약점 조회 주소(OSV 형식 API). 사내 미러를 쓰려면 http(s) 주소를 준다 | `https://api.osv.dev` |
 | `MINT_DEPS_GRAPH_URL` | 패키지의 의존 패키지(전이 의존성)를 구하는 주소(deps.dev 형식 API). 빈 값이면 의존 패키지는 조회하지 않는다 | `https://api.deps.dev` |
 | `MINT_VULN_SCAN_SECONDS` | 취약점 조회·조치 기한 판정 주기(초, 60 이상) | `900` |
+| `MINT_UPSTREAM_WATCH_SECONDS` | 로컬 서버 상류 감시 주기(초, 300 이상) | `21600` |
+| `MINT_UPSTREAM_WATCH_MODE` | 저장소 서버의 감시 기준(`tags` 정식 판본 태그, `head` 기본 브랜치) | `tags` |
 | `MINT_INSTANCE_MISMATCH_GRACE_SECONDS` | 다른 인스턴스와 계약·설정이 다른 상태가 이 시간(초)을 넘게 이어지면 그 서버 호출을 막는다. 경보는 바로 열린다. 0이면 바로 막는다. | `900` |
 | `MINT_VULN_FEED_TIMEOUT_SECONDS` | 조회 요청 한 번의 제한 시간(초) | `15` |
 | `MINT_EVENT_RETENTION_DAYS` | 사건 원장 보관 일수(31 이상). 설정하면 달 전체가 이보다 오래되고 내보내기 파일을 다시 읽어 확인한 월 분할을 지운다. 없으면 아무것도 지우지 않는다. MINT는 기본값을 정하지 않는다 | 없음(끔) |
