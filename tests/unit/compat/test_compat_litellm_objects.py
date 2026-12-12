@@ -1,4 +1,4 @@
-"""고정 판본의 실제 LiteLLM 객체를 쓰는 접점 시험. LiteLLM이 설치되지 않으면 건너뛴다."""
+"""설치된 판본의 실제 LiteLLM 객체를 쓰는 접점 시험. LiteLLM이 설치되지 않으면 건너뛴다."""
 
 import asyncio
 from unittest import mock
@@ -38,9 +38,11 @@ def mcp_server(server_id, name, url="https://learn.test/api/mcp", **kw):
     )
 
 
-def test_every_symbol_the_layer_uses_exists_in_the_pinned_release():
+def test_every_symbol_the_layer_uses_exists_in_the_installed_release():
     assert compat.missing_symbols() == []
-    assert compat.installed_litellm_version() in compat.SUPPORTED_LITELLM_VERSIONS
+    # 최신판 시험에서 훅이 맞더라도 미검증 판본은 기본 설정에서 거부해야 한다.
+    if compat.installed_litellm_version() not in compat.SUPPORTED_LITELLM_VERSIONS:
+        assert any("untested" in m for m in compat.missing_symbols(env={}))
 
 
 def test_the_version_check_accepts_every_supported_release_and_rejects_others():
