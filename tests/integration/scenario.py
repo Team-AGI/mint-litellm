@@ -332,9 +332,19 @@ def slow_decision_insert(prefix: str, seconds: float):
     try:
         yield
     finally:
+        # 복구 직후 기록이 자식 분할을 쓰고 있으면 부모 잠금을 쥔 채 기다리지 않는다.
+        def remove_trigger():
+            try:
+                with conn.transaction():
+                    conn.execute("lock table mint.events in access exclusive mode nowait")
+                    conn.execute("drop trigger if exists it_slow_insert on mint.events")
+                    conn.execute("drop function if exists mint.it_slow_insert()")
+            except psycopg.errors.LockNotAvailable:
+                return False
+            return True
+
         with psycopg.connect(support.mint_database_url(), autocommit=True) as conn:
-            conn.execute("drop trigger if exists it_slow_insert on mint.events")
-            conn.execute("drop function if exists mint.it_slow_insert()")
+            support.wait_until(remove_trigger, what="remove the delayed insert trigger")
 
 
 def db_server(alias: str, url: str, server_id: str | None = None) -> str:
