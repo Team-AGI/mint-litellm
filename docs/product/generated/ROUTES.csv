@@ -93,6 +93,7 @@ POST,/builtin-tools/block,/builtin-tools/block,src/mint_litellm/console/pages/bu
 POST,/builtin-tools/allow,/builtin-tools/allow,src/mint_litellm/console/pages/builtins.py,allow_builtin,
 GET,/,/,src/mint_litellm/console/pages/dashboard.py,dashboard,dashboard.html
 POST,/ledger/{event_id}/block,/ledger/{}/block,src/mint_litellm/console/pages/dashboard.py,block_from_ledger,error.html
+POST,/ledger/denials/{denial_id}/undo,/ledger/denials/{}/undo,src/mint_litellm/console/pages/dashboard.py,undo_block,error.html
 GET,/ledger,/ledger,src/mint_litellm/console/pages/dashboard.py,ledger,alerts.html ledger.html
 GET,/alerts,/alerts,src/mint_litellm/console/pages/dashboard.py,alerts_list,
 POST,/alerts/{alert_id}/acknowledge,/alerts/{}/acknowledge,src/mint_litellm/console/pages/dashboard.py,alert_acknowledge,policy.html
@@ -109,6 +110,7 @@ POST,/endpoints/{key_alias}/revoke,/endpoints/{}/revoke,src/mint_litellm/console
 POST,/endpoints/revoke,/endpoints/revoke,src/mint_litellm/console/pages/endpoints_admin.py,revoke_endpoint,admin.html
 GET,/admin,/admin,src/mint_litellm/console/pages/endpoints_admin.py,admin,
 POST,/operators/{name}/role,/operators/{}/role,src/mint_litellm/console/pages/endpoints_admin.py,set_operator_role,
+POST,/admin/operators/{name}/root,/admin/operators/{}/root,src/mint_litellm/console/pages/endpoints_admin.py,set_root,
 POST,/operators/{name}/chat-bind,/operators/{}/chat-bind,src/mint_litellm/console/pages/endpoints_admin.py,bind_operator_chat,
 POST,/operators/{name}/remove,/operators/{}/remove,src/mint_litellm/console/pages/endpoints_admin.py,remove_operator,
 POST,/admin/siem/{name}/test,/admin/siem/{}/test,src/mint_litellm/console/pages/endpoints_admin.py,siem_test,
@@ -138,13 +140,19 @@ POST,/root/actions,/root/actions,src/mint_litellm/console/pages/root.py,force,
 POST,/root/actions/{action_id}/verify,/root/actions/{}/verify,src/mint_litellm/console/pages/root.py,verify,
 POST,/people/{user_id}/lockout,/people/{}/lockout,src/mint_litellm/console/pages/root.py,lockout,
 POST,/people/{user_id}/unlock,/people/{}/unlock,src/mint_litellm/console/pages/root.py,unlock,
+POST,/people/{user_id}/sessions/end,/people/{}/sessions/end,src/mint_litellm/console/pages/root.py,end_sessions,
 GET,/servers,/servers,src/mint_litellm/console/pages/servers.py,servers,servers.html
 GET,/servers/export,/servers/export,src/mint_litellm/console/pages/servers.py,export_registry,server_detail.html
+POST,/servers/{server_id}/revisions/check,/servers/{}/revisions/check,src/mint_litellm/console/pages/servers.py,check_revision,
+POST,/intakes/{intake_id}/pilot,/intakes/{}/pilot,src/mint_litellm/console/pages/servers.py,pilot_revision,
+POST,/intakes/{intake_id}/pilot/end,/intakes/{}/pilot/end,src/mint_litellm/console/pages/servers.py,end_pilot_revision,
+POST,/servers/{server_id}/revisions/rollback,/servers/{}/revisions/rollback,src/mint_litellm/console/pages/servers.py,rollback_revision,
 POST,/servers/{server_id}/tools/{operation},/servers/{}/tools/{},src/mint_litellm/console/pages/servers.py,tool_control,
 GET,/servers/{server_id},/servers/{},src/mint_litellm/console/pages/servers.py,server_detail,
 POST,/servers/{server_id}/evidence,/servers/{}/evidence,src/mint_litellm/console/pages/servers.py,attach_server_evidence,
 POST,/servers/{server_id}/suspend,/servers/{}/suspend,src/mint_litellm/console/pages/servers.py,suspend_server,
 POST,/servers/{server_id}/resume,/servers/{}/resume,src/mint_litellm/console/pages/servers.py,resume_server,
+POST,/servers/{server_id}/terminate,/servers/{}/terminate,src/mint_litellm/console/pages/servers.py,terminate_server,
 POST,/servers/{server_id}/relations/{relation_id}/terminate,/servers/{}/relations/{}/terminate,src/mint_litellm/console/pages/servers.py,terminate_relation,
 POST,/servers/{server_id}/relations/{relation_id}/evidence,/servers/{}/relations/{}/evidence,src/mint_litellm/console/pages/servers.py,attach_relation_evidence,
 POST,/servers/{server_id}/relations/{relation_id}/finish,/servers/{}/relations/{}/finish,src/mint_litellm/console/pages/servers.py,finish_relation,intakes.html
@@ -162,6 +170,7 @@ POST,/intakes/{intake_id}/evidence,/intakes/{}/evidence,src/mint_litellm/console
 POST,/intakes/{intake_id}/recheck,/intakes/{}/recheck,src/mint_litellm/console/pages/servers.py,recheck_intake,
 POST,/intakes/{intake_id}/decision,/intakes/{}/decision,src/mint_litellm/console/pages/servers.py,decide_intake,
 POST,/contracts/{server_id}/reapprove,/contracts/{}/reapprove,src/mint_litellm/console/pages/servers.py,reapprove_contracts,
+POST,/contracts/{server_id}/ack-return,/contracts/{}/ack-return,src/mint_litellm/console/pages/servers.py,ack_returned_contracts,
 POST,/contracts/{server_id}/approve-provisional,/contracts/{}/approve-provisional,src/mint_litellm/console/pages/servers.py,approve_provisional_contracts,
 GET,/setup,/setup,src/mint_litellm/console/pages/setup.py,setup,
 POST,/setup/webhook,/setup/webhook,src/mint_litellm/console/pages/setup.py,webhook_save,
@@ -169,8 +178,8 @@ POST,/setup/webhook-test,/setup/webhook-test,src/mint_litellm/console/pages/setu
 GET,/account/password,/account/password,src/mint_litellm/console/pages/setup.py,password_form,
 POST,/account/password,/account/password,src/mint_litellm/console/pages/setup.py,password_submit,
 GET,/staff/signup,/staff/signup,src/mint_litellm/console/signup.py,signup_form,
-POST,/staff/signup,/staff/signup,src/mint_litellm/console/signup.py,signup_submit,
-GET,/signup-requests,/signup-requests,src/mint_litellm/console/signup.py,requests_page,signup_requests.html
+POST,/staff/signup,/staff/signup,src/mint_litellm/console/signup.py,signup_submit,signup_requests.html
+GET,/signup-requests,/signup-requests,src/mint_litellm/console/signup.py,requests_page,
 POST,/signup-requests/{request_id}/{decision},/signup-requests/{}/{},src/mint_litellm/console/signup.py,decide,
 GET,/auth/oidc/login,/auth/oidc/login,src/mint_litellm/console/sso_pages.py,oidc_login,
 GET,/auth/oidc/callback,/auth/oidc/callback,src/mint_litellm/console/sso_pages.py,oidc_callback,
