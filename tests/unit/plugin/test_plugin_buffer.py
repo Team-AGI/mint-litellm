@@ -175,46 +175,43 @@ class TestLocalBuffer:
 
     def test_buffers_sharing_a_directory_trim_it_without_failing(self, tmp_path):
         cap = 16 * 1024
-        sizes = self.fill_shared_directory(tmp_path, cap)
-        assert sizes["errors"] == []
-        if fcntl is not None:
-            assert sizes["largest"] <= cap and sizes["final"] <= cap
-
-    @staticmethod
-    def fill_shared_directory(tmp_path, cap):
-        """한 디렉터리를 쓰는 버퍼 넷이 상한을 넘겨 쓰는 동안 디렉터리 크기를 잰다."""
-        buffers = [LocalBuffer(tmp_path, cap) for _ in range(4)]
+        sizes: list[int] = []
         errors: list[Exception] = []
-        largest = [0]
-        done = threading.Event()
 
-        def work(buffer: LocalBuffer, worker: int) -> None:
+        def directory_size() -> int:
+            return sum(p.stat().st_size for p in tmp_path.iterdir() if p.is_file())
+
+        class MeasuredBuffer(LocalBuffer):
+            @contextlib.contextmanager
+            def _directory_lock(self):
+                with super()._directory_lock():
+                    yield
+                    # 잠금 밖에서 합산하면 삭제 전 파일과 다음 쓰기로 커진 파일이 함께 잡힌다.
+                    if fcntl is not None:
+                        sizes.append(directory_size())
+
+        buffers = [MeasuredBuffer(tmp_path, cap) for _ in range(4)]
+
+        def work(worker: int) -> None:
+            buffer = buffers[worker]
             for i in range(60):
                 try:
                     buffer.append(make_event(worker * 1000 + i, payload={"pad": "x" * 400}))
-                except BufferWriteError:
-                    pass
+                except BufferWriteError as exc:
+                    if fcntl is not None:
+                        errors.append(exc)
                 except Exception as exc:
                     errors.append(exc)
 
-        def watch() -> None:
-            while not done.is_set():
-                with contextlib.suppress(OSError):
-                    total = sum(p.stat().st_size for p in tmp_path.iterdir() if p.is_file())
-                    largest[0] = max(largest[0], total)
-                time.sleep(0.002)
-
-        threads = [threading.Thread(target=work, args=(b, w)) for w, b in enumerate(buffers)]
-        watcher = threading.Thread(target=watch)
-        watcher.start()
+        threads = [threading.Thread(target=work, args=(w,)) for w in range(len(buffers))]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join()
-        done.set()
-        watcher.join()
-        final = sum(p.stat().st_size for p in tmp_path.iterdir() if p.is_file())
-        return {"errors": errors, "largest": largest[0], "final": final}
+        assert errors == []
+        if fcntl is not None:
+            assert len(sizes) == len(buffers) * 60
+            assert max(sizes) <= cap and directory_size() <= cap
 
     @pytest.mark.skipif(os.name != "posix", reason="needs directory fsync")
     def test_a_failed_directory_fsync_is_a_write_failure(self, tmp_path, monkeypatch):
