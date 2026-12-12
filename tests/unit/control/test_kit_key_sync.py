@@ -9,7 +9,7 @@ import json
 import pytest
 from ctl_fixtures import INSTANCE
 
-pytest.importorskip("psycopg")
+psycopg = pytest.importorskip("psycopg")
 
 from mint_litellm.control import endpoint_kits, kit_key_sync  # noqa: E402
 from mint_litellm.control.litellm_write import LiteLLMHttpError  # noqa: E402
@@ -158,7 +158,19 @@ def test_team_scope_does_not_apply_to_another_team(conn, world):
     assert kit_key_sync.desired_permission(conn, INSTANCE, "u1", "t2", token) == ([], {})
 
 
-def test_key_receipt_is_recorded_once_after_permission_is_applied(conn, world):
+def test_open_tools_override_restrictions_in_either_order_without_reordering_servers():
+    rows = [
+        {"server_id": "b", "open_tools": False, "tools": ["read"]},
+        {"server_id": "a", "open_tools": True, "tools": ["*"]},
+        {"server_id": "c", "open_tools": False, "tools": ["z", "x"]},
+        {"server_id": "b", "open_tools": True, "tools": ["read"]},
+        {"server_id": "a", "open_tools": False, "tools": ["write"]},
+        {"server_id": "c", "open_tools": False, "tools": ["x", "a"]},
+    ]
+    assert kit_key_sync.fold_permission(rows) == (["b", "a", "c"], {"c": ["a", "x", "z"]})
+
+
+def test_key_receipt_is_recorded_once_after_permission_is_applied(conn, world, monkeypatch):
     relation, _, token = world
     intake = conn.execute("SELECT gen_random_uuid()").fetchone()[0]
     conn.execute(
@@ -170,13 +182,65 @@ def test_key_receipt_is_recorded_once_after_permission_is_applied(conn, world):
         " VALUES (%s, %s, 7, 'approved')", (INSTANCE, intake),
     )
     approve(conn, relation, "user", "u1", basis={"intake_id": str(intake)})
+    conn.execute(
+        "INSERT INTO mint.endpoint_apps (instance_id, user_id, team_id, install_key_token, name,"
+        " key_alias, key_token, expires_at)"
+        " VALUES (%s, 'u1', 't1', 'k', 'agent', 'alias', 'app', now() + interval '1 day')",
+        (INSTANCE,),
+    )
+    statements = []
+
+    class CountingCursor(psycopg.Cursor):
+        def execute(self, query, *args, **kwargs):
+            statements.append(query)
+            return super().execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(conn, "cursor_factory", CountingCursor)
     client = Client()
     kit_key_sync.sync_kit_keys(conn, INSTANCE, client)
     kit_key_sync.sync_kit_keys(conn, INSTANCE, client)
+    assert sum("FROM mint.approvals" in q for q in statements) == 4  # 키 2개 × 두 번
+    assert sum("INSERT INTO mint.delivery_receipts" in q for q in statements) == 1
     assert conn.execute(
         "SELECT decision_version, target FROM mint.delivery_receipts"
         " WHERE intake_id = %s AND stage = 'key_applied'", (intake,),
     ).fetchall() == [(7, token)]
+
+
+def test_key_receipts_use_the_decisions_seen_before_the_write(conn, world):
+    relation, _, token = world
+    intake = conn.execute(
+        "INSERT INTO mint.intakes (id, instance_id, org_id, server_id, source)"
+        " VALUES (gen_random_uuid(), %s, 'acme', 'ctl-everything', 'operator') RETURNING id",
+        (INSTANCE,),
+    ).fetchone()[0]
+
+    def decide(version):
+        conn.execute(
+            "INSERT INTO mint.delivery_receipts (instance_id, intake_id, decision_version, stage)"
+            " VALUES (%s, %s, %s, 'approved')", (INSTANCE, intake, version),
+        )
+
+    decide(3)
+    approve(conn, relation, "user", "u1", basis={"intake_id": str(intake)})
+    approve(conn, relation, "team", "t1", basis={"intake_id": str(intake)})
+
+    class NewDecisionDuringWrite(Client):
+        def update_key_permission(self, token, servers, tools):
+            decide(5)
+            super().update_key_permission(token, servers, tools)
+
+    client = NewDecisionDuringWrite()
+    receipts = ("SELECT decision_version, target FROM mint.delivery_receipts"
+                " WHERE stage = 'key_applied' ORDER BY decision_version")
+    client.team = {"object_permission": {"mcp_servers": ["other"]}}
+    assert kit_key_sync.sync_kit_keys(conn, INSTANCE, client) == 0
+    assert conn.execute(receipts).fetchall() == []
+    client.team = None
+    assert kit_key_sync.sync_kit_keys(conn, INSTANCE, client) == 1
+    assert conn.execute(receipts).fetchall() == [(3, token)]
+    assert kit_key_sync.sync_kit_keys(conn, INSTANCE, client) == 0
+    assert conn.execute(receipts).fetchall() == [(3, token), (5, token)]
 
 
 def test_the_installs_team_decides_the_team_approvals_on_the_key(conn, world):

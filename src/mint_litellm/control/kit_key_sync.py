@@ -45,6 +45,24 @@ ORDER BY a.server_id
 """
 APPLICABLE_SQL = _APPLICABLE
 
+# 키를 쓰는 동안 바뀐 결정에 수신 기록을 붙이지 않도록 승인과 같은 시점의 판본을 읽는다.
+_WITH_DECISIONS = f"""
+SELECT a.*, (
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM mint.delivery_receipts k
+        WHERE k.instance_id = r.instance_id AND k.intake_id = r.intake_id
+          AND k.decision_version = r.decision_version
+          AND k.stage = 'key_applied' AND k.target = %(key)s
+    ) THEN r.decision_version END
+    FROM mint.delivery_receipts r
+    WHERE r.instance_id = %(iid)s AND r.intake_id = NULLIF(a.intake_id, '')::uuid
+      AND r.stage = 'approved'
+    ORDER BY r.decision_version DESC LIMIT 1
+) AS pending_version
+FROM ({_APPLICABLE}) a
+ORDER BY a.server_id
+"""
+
 
 def desired_permission(
     conn: psycopg.Connection, instance_id: str, user_id: str, team_id: str | None, key_token: str
@@ -64,16 +82,16 @@ def applicable_params(
 
 def fold_permission(rows: list[dict]) -> Permission:
     """``_APPLICABLE`` 행을 서버 목록과 도구 맵으로 접는다."""
-    servers: list[str] = []
-    tools: dict[str, set[str]] = {}
-    open_servers: set[str] = set()  # 모든 도구를 허용하는 승인: 도구 제한을 걸지 않는다
+    tools: dict[str, set[str] | None] = {}
     for row in rows:
-        if row["server_id"] not in servers:
-            servers.append(row["server_id"])
+        server = row["server_id"]
         if row["open_tools"]:
-            open_servers.add(row["server_id"])
-        tools.setdefault(row["server_id"], set()).update(row["tools"] or ())
-    return servers, {s: sorted(t) for s, t in tools.items() if t and s not in open_servers}
+            tools[server] = None  # 전체 허용 뒤에는 개별 도구를 모을 필요가 없다
+        elif server not in tools:
+            tools[server] = set(row["tools"] or ())
+        elif tools[server] is not None:
+            tools[server].update(row["tools"] or ())
+    return list(tools), {s: sorted(t) for s, t in tools.items() if t}
 
 
 def local_servers_for(
@@ -87,13 +105,8 @@ def local_servers_for(
 
 def sync_kit_keys(conn: psycopg.Connection, instance_id: str, client: LiteLLMSync) -> int:
     """활성 설치마다 게이트웨이 키의 권한을 승인에 맞춘다. 바꾼 키 수를 돌려준다."""
-    rows = fetchall(
-        conn,
-        "SELECT user_id, team_id, mcp_key_token FROM mint.endpoint_installs"
-        " WHERE instance_id = %s AND revoked_at IS NULL AND mcp_key_token IS NOT NULL",
-        (instance_id,),
-    )
     changed = 0
+    routes = sorted(KIT_KEY_ROUTES)
     # 설치 묶음 사용자 키: 새로 생긴 단말 경로가 이미 발급된 키에도 열리게 한다.
     for row in fetchall(
         conn,
@@ -103,7 +116,7 @@ def sync_kit_keys(conn: psycopg.Connection, instance_id: str, client: LiteLLMSyn
     ):
         key = client.get_key(row["key_token"])
         if (key is None or "allowed_routes" not in key
-                or sorted(key["allowed_routes"] or ()) == sorted(KIT_KEY_ROUTES)):
+                or sorted(key["allowed_routes"] or ()) == routes):
             continue
         try:
             client.update_key_routes(row["key_token"])
@@ -113,67 +126,68 @@ def sync_kit_keys(conn: psycopg.Connection, instance_id: str, client: LiteLLMSyn
             raise
         changed += 1
     # 직원이 만든 앱 키: 게이트웨이 키와 같은 방식으로 승인·팀 소속을 따라간다
-    for row in fetchall(
+    rows = fetchall(
         conn,
-        "SELECT user_id, team_id, key_token AS mcp_key_token FROM mint.endpoint_apps"
-        " WHERE instance_id = %s AND revoked_at IS NULL AND expires_at > now()",
-        (instance_id,),
-    ):
-        rows.append({**row, "app": True})
+        "SELECT user_id, team_id, mcp_key_token, false AS app FROM mint.endpoint_installs"
+        " WHERE instance_id = %s AND revoked_at IS NULL AND mcp_key_token IS NOT NULL"
+        " UNION ALL"
+        " SELECT user_id, team_id, key_token, true FROM mint.endpoint_apps"
+        " WHERE instance_id = %s AND revoked_at IS NULL AND expires_at > now()"
+        " ORDER BY app",
+        (instance_id, instance_id),
+    )
     for row in rows:
-        servers, tools = desired_permission(
-            conn, instance_id, row["user_id"], row["team_id"], row["mcp_key_token"]
-        )
-        current = client.get_key(row["mcp_key_token"])
+        token = row["mcp_key_token"]
+        current = client.get_key(token)
         if current is None:
             continue  # LiteLLM에서 지워진 키(해제 중)
-        servers, tools = _within_team(client, row["team_id"], servers, tools)
+        approvals = fetchall(
+            conn, _APPLICABLE if row["app"] else _WITH_DECISIONS,
+            applicable_params(instance_id, row["user_id"], row["team_id"], token),
+        )
+        servers, tools = _within_team(client, row["team_id"], *fold_permission(approvals))
         have_servers, have_tools = permission_of(current)
-        if sorted(have_servers) == sorted(servers) and {
+        if sorted(have_servers) != sorted(servers) or {
             k: sorted(v) for k, v in have_tools.items()
-        } == tools:
-            _record_key_receipts(conn, instance_id, row, servers)
-            continue
-        try:
-            client.update_key_permission(row["mcp_key_token"], servers, tools)
-        except LiteLLMHttpError as error:
-            if error.status == 404 and target_gone(client, "key", row["mcp_key_token"], error):
-                # 지워진 키 하나가 다른 키의 동기화를 막지 않는다
-                raise_target_missing(
-                    conn, instance_id, target_ref("key", row["mcp_key_token"]), "write"
-                )
-                continue
-            raise
-        changed += 1
-        _record_key_receipts(conn, instance_id, row, servers)
+        } != tools:
+            try:
+                client.update_key_permission(token, servers, tools)
+            except LiteLLMHttpError as error:
+                if error.status == 404 and target_gone(client, "key", token, error):
+                    # 지워진 키 하나가 다른 키의 동기화를 막지 않는다
+                    raise_target_missing(conn, instance_id, target_ref("key", token), "write")
+                    continue
+                raise
+            changed += 1
+        if not row["app"]:
+            _record_key_receipts(conn, instance_id, token, approvals, servers)
     return changed
 
 
-def _record_key_receipts(conn, instance_id: str, row: dict, servers: list[str]) -> None:
-    if row.get("app"):
-        return  # 앱 키는 단말 도달 확인(수신 기록) 대상이 아니다
-    approvals = fetchall(conn, _APPLICABLE, {
-        "iid": instance_id, "key": row["mcp_key_token"], "user": row["user_id"],
-        "team": row["team_id"] or "", "kind": "remote",
-    })
-    for approval in approvals:
-        if approval["intake_id"] and approval["server_id"] in servers:
-            conn.execute(
-                "INSERT INTO mint.delivery_receipts"
-                " (instance_id, intake_id, decision_version, stage, target)"
-                " SELECT instance_id, intake_id, decision_version, 'key_applied', %s"
-                " FROM mint.delivery_receipts WHERE instance_id = %s"
-                " AND intake_id = %s AND stage = 'approved'"
-                " ORDER BY decision_version DESC LIMIT 1 ON CONFLICT DO NOTHING",
-                (row["mcp_key_token"], instance_id, approval["intake_id"]),
-            )
+def _record_key_receipts(
+    conn, instance_id: str, token: str, approvals: list[dict], servers: list[str]
+) -> None:
+    applied = set(servers)
+    versions = {
+        a["intake_id"]: a["pending_version"] for a in approvals
+        if a["pending_version"] is not None and a["server_id"] in applied
+    }
+    if versions:
+        conn.execute(
+            "INSERT INTO mint.delivery_receipts"
+            " (instance_id, intake_id, decision_version, stage, target)"
+            " SELECT %s, intake_id, decision_version, 'key_applied', %s"
+            " FROM unnest(%s::uuid[], %s::bigint[]) AS d(intake_id, decision_version)"
+            " ON CONFLICT DO NOTHING",
+            (instance_id, token, list(versions), list(versions.values())),
+        )
 
 
 def _within_team(
     client: LiteLLMSync, team_id: str | None, servers: list[str], tools: dict[str, list[str]]
 ) -> Permission:
     """LiteLLM은 팀이 서버 목록을 정해 두었으면 팀 소속 키에 그 안의 서버만 준다."""
-    allowed = permission_of(client.get_team(team_id) if team_id else None)[0]
+    allowed = set(permission_of(client.get_team(team_id) if team_id else None)[0])
     if not allowed:
         return servers, tools
     return [s for s in servers if s in allowed], {k: v for k, v in tools.items() if k in allowed}
