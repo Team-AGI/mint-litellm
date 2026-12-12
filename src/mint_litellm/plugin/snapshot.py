@@ -2,7 +2,7 @@
 
 스냅숏은 트랜잭션 블록 없이 단일 질의 한 번으로 읽는다. 한 문장은 하나의 스냅숏을 보므로 상태
 세대와 서버·관계·승인·거부·호출별 승인·동의·설정·정책 판본이 같은 시점의 값이다. 왕복을 줄이려고
-BEGIN·COMMIT을 따로 보내지 않는다. 상태 캐시는 없다. LiteLLM의 표는 읽지 않는다.
+BEGIN·COMMIT을 따로 보내지 않는다. 정상 판정은 매번 DB를 읽는다. LiteLLM의 표는 읽지 않는다.
 """
 
 from __future__ import annotations
@@ -114,7 +114,8 @@ SELECT jsonb_build_object(
         WHERE a.instance_id = %(iid)s AND a.id = ANY (SELECT unnest(basis_allowlist_ids) FROM srv)
     ),
     'egress_targets', (
-        SELECT coalesce(jsonb_agg(jsonb_build_object('value', e.value, 'org_id', e.org_id)),
+        SELECT coalesce(jsonb_agg(jsonb_build_object(
+            'value', e.value, 'org_id', e.org_id, 'valid_until', e.valid_until)),
                         '[]'::jsonb)
         FROM mint.allowlists e
         WHERE e.instance_id = %(iid)s AND e.kind = 'egress_target' AND e.status = 'active'
@@ -594,8 +595,8 @@ class Snapshot:
     provisional: ProvisionalRow | None = None
     negative_relation: bool = False
     self_confirmations: tuple[ConfirmationRow, ...] = ()
-    # (값, 조직 또는 None): 지금 유효한 허용 목적지 목록. 패턴 계산의 허용 호스트에 쓴다.
-    egress_targets: tuple[tuple[str, str | None], ...] = ()
+    # (값, 조직 또는 None, 만료 시각). DB 조회 장애 중에도 허용 목적지의 만료를 검사한다.
+    egress_targets: tuple[tuple[str, str | None, datetime], ...] = ()
     # 서버의 승인된 배포 계약에서 고른 대상·행위 프로필(근거가 없으면 None).
     auto_profile: str | None = None
     # 관리자가 「호출별 검토」로 지정한 이 서버의 도구(여기 있는 도구만 호출마다 승인을 받는다)
@@ -771,7 +772,10 @@ def parse_snapshot(doc: Mapping[str, Any]) -> Snapshot:
                 "exec_contract_sha256": c.get("exec_contract_sha256"),
             }) for c in doc.get("self_confirmations", ())
         ),
-        egress_targets=tuple((e["value"], e["org_id"]) for e in doc.get("egress_targets", [])),
+        egress_targets=tuple(
+            (e["value"], e["org_id"], _time(e["valid_until"]))
+            for e in doc.get("egress_targets", [])
+        ),
         call_review_tools=frozenset(doc.get("call_review_tools") or ()),
         auto_profile=select_profile(basis.get("url"), basis.get("tools") or ()),
         data_grade=None if server is None else server.get("data_grade"),

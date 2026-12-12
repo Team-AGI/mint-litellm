@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from plugin_helpers import (
@@ -40,7 +41,7 @@ def sent_patterns(
         server=MANAGED_SERVER,
         tool_contracts=CONTRACTS,
         approvals=(approval(conditions=conditions or {}),),
-        egress_targets=tuple(egress),
+        egress_targets=tuple((value, org, NOW + timedelta(days=1)) for value, org in egress),
     )
     h = harness(tmp_path, snap, evaluate=evaluator(calls=calls))
     if markers is not None:
@@ -89,6 +90,20 @@ def test_allowed_hosts_come_from_the_approval_and_from_egress_targets(tmp_path):
     assert sent_patterns(tmp_path, {"u": "https://"})["url_external"] is True
     private = sent_patterns(tmp_path, {"u": "https://localhost"})
     assert private["url_external"] is False and private["private_host"] is True
+
+
+def test_cached_egress_permission_expires_at_decision_time(tmp_path):
+    end = NOW + timedelta(seconds=1)
+    snap = replace(MANAGED, approvals=(approval(conditions={"allowed_hosts": []}),),
+                   egress_targets=(("ok.test", None, end),))
+    calls = []
+    h = harness(tmp_path, snap, evaluate=evaluator(calls=calls))
+    assert decide(h, arguments={"q": "https://api.ok.test/x"}).allowed
+    h.snapshots.snap = TimeoutError()
+    h.deps.clock = lambda: end
+    assert decide(h, arguments={"q": "https://api.ok.test/x"}).snapshot.snapshot_stale
+    assert [c["arguments"]["patterns"]["url_external"] for c in calls] == [False, True]
+    assert calls[1]["time"]["iso"] == end.isoformat()
 
 
 def test_registered_internal_address_or_range_is_allowed_and_not_treated_as_private(tmp_path):

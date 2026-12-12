@@ -110,6 +110,15 @@ def test_confirmation_alone_never_satisfies_administrator_call_approval(tmp_path
     assert not h.store.consumed
 
 
+def test_an_outage_neither_reuses_nor_reopens_a_confirmation(tmp_path):
+    h = setup(tmp_path, snapshot(self_confirmations=(confirmation(),)))
+    assert asyncio.run(evaluate_request(request(), h.deps)).allowed
+    h.snapshots.snap = ConnectionError()
+    result = asyncio.run(evaluate_request(request(), h.deps))
+    assert result.error.code == "MINT-DEPENDENCY-DB" and result.snapshot.snapshot_stale
+    assert len(h.store.consumed) == 1 and not h.snapshots.confirmations
+
+
 def test_both_consumptions_are_carried_together_and_loss_uses_confirmation_reason(tmp_path):
     h = setup(tmp_path, snapshot(
         self_confirmations=(confirmation(),), call_approvals=(call_approval(),),
