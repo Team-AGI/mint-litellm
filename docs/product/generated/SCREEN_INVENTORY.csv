@@ -19,12 +19,23 @@ _approvals_rules.html,link,GET,/approvals,
 _approvals_second.html,link,GET,/intakes/{},
 _approvals_servers.html,link,GET,/servers/{},
 _evidence.html,form,POST,{},증빙 첨부
+_intake_checks.html,link,GET,/intakes/{}/checks.json,
+_intake_checks.html,link,GET,/intakes/{}/sbom.json,
+_person_drawer.html,form,POST,/people/unblock,MCP 차단 해제
+_person_drawer.html,form,POST,/people/operator,권한 주기
 _root_panel.html,link,GET,/root/actions,
 _server_actions.html,form,POST,/servers/{}/{},취소
 _server_actions.html,form,POST,/servers/{}/{},
 _server_actions.html,confirm,POST,/servers/{}/resume,재개
 _server_contract.html,form,POST,/contracts/{}/approve-provisional,승인해 계약으로 전환
+_server_contract.html,form,POST,/contracts/{}/ack-return,확인하고 차단 해제
 _server_contract.html,form,POST,/contracts/{}/reapprove,재승인 계획 등록
+_server_contract.html,link,GET,/intakes/{},
+_server_controls.html,link,GET,/intakes/{},
+_server_controls.html,link,GET,/servers/{},
+_server_revisions.html,form,POST,/servers/{}/revisions/check,새 판본 확인
+_server_revisions.html,form,POST,/servers/{}/revisions/rollback,되돌리기
+_server_revisions.html,link,GET,/intakes/{},
 _server_usage.html,form,POST,/servers/{}/relations/{}/evidence,증빙 첨부
 _server_usage.html,form,POST,/servers/{}/relations/{}/finish,종료 완료
 _server_usage.html,link,GET,/approvals/review/{},
@@ -70,7 +81,6 @@ base.html,link,GET,/staff,
 base.html,link,GET,/litellm/open,
 base.html,link,GET,/account/password,
 builtin_tools.html,form,POST,/builtin-tools/allow,허용
-builtin_tools.html,form,POST,/builtin-tools/block,차단
 dashboard.html,link,GET,/,
 dashboard.html,link,GET,/reports/audit,
 endpoints.html,form,POST,/endpoints/{}/resume,재개
@@ -82,21 +92,25 @@ endpoints.html,link,GET,/intakes/new,
 intake_detail.html,form,POST,/intakes/{}/withdraw,신청 철회
 intake_detail.html,form,POST,/intakes/{}/requester,지정
 intake_detail.html,form,POST,/intakes/{}/recheck,재검사
-intake_detail.html,form,POST,/intakes/{}/decision,승인
+intake_detail.html,form,POST,/intakes/{}/inspect-revoke,확인 요청 취소
+intake_detail.html,form,POST,/intakes/{}/inspect,PC에서 도구 목록 확인 요청
+intake_detail.html,form,POST,/intakes/{}/pilot/end,선적용 끝내기
+intake_detail.html,form,POST,/intakes/{}/pilot,선적용
+intake_detail.html,form,POST,/intakes/{}/decision,
 intake_detail.html,form,POST,/intakes/{}/decision,거부
+intake_detail.html,form,POST,/intakes/{}/decision,예외 승인
+intake_detail.html,link,GET,/litellm/open,
 intake_detail.html,link,GET,/access,
 intake_detail.html,link,GET,/intakes/new,
 intake_detail.html,link,GET,/servers/{},
-intake_detail.html,link,GET,/intakes/{}/checks.json,
-intake_detail.html,link,GET,/intakes/{}/sbom.json,
 intake_new.html,form,POST,/intakes,신청 등록
 intake_new.html,link,GET,/intakes,
 intakes.html,link,GET,/intakes/new,
 intakes.html,link,GET,/intakes{{,
 intakes.html,link,GET,/intakes,
 intakes.html,link,GET,/intakes/{},
+ledger.html,form,POST,/ledger/denials/{}/undo,되돌리기
 ledger.html,form,GET,/ledger,조회
-ledger.html,form,POST,/ledger/{}/block,
 ledger.html,link,GET,/api/v1/ledger/export,
 ledger.html,link,GET,/ledger,
 login.html,form,POST,/login,로그인
@@ -105,10 +119,8 @@ login.html,link,GET,/auth/oidc/login,
 login.html,link,GET,/staff/signup,
 password.html,form,POST,/account/password,바꾸기
 people.html,form,GET,/people,조회
-people.html,form,POST,/people/unblock,MCP 차단 해제
-people.html,form,POST,/people/operator,권한 주기
-people.html,confirm,POST,/people/block,이 사람 MCP 차단
 people.html,link,GET,/litellm/open,
+people.html,link,GET,/people,
 policy.html,form,POST,/policy/shadow/cancel,취소
 policy.html,form,POST,/policy/mode,
 policy.html,confirm,POST,/policy/shadow/apply,적용
@@ -123,10 +135,10 @@ servers.html,link,GET,/servers/export,
 servers.html,link,GET,/servers{},
 servers.html,link,GET,/servers/{},
 setup.html,form,POST,{},
+setup.html,form,POST,/setup/webhook,저장
+setup.html,form,POST,/setup/webhook-test,시험 전송
 signup_form.html,form,POST,/staff/signup,가입 요청
 signup_form.html,link,GET,/login,
-signup_requests.html,form,POST,/signup-requests/{}/approve,승인
-signup_requests.html,form,POST,/signup-requests/{}/reject,거절
 staff_base.html,form,POST,/staff/logout,로그아웃
 staff_base.html,link,GET,/staff/litellm/open,
 staff_base.html,link,GET,/staff/account/password,
