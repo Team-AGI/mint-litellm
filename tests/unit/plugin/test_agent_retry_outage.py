@@ -16,6 +16,7 @@ from plugin_helpers import (
     snapshot,
     user_principal,
 )
+from psycopg import OperationalError
 
 from mint_litellm.compat import litellm_1_106 as compat
 from mint_litellm.plugin.pipeline import build_request, evaluate_request
@@ -106,7 +107,7 @@ def test_a_denied_call_is_still_blocked_while_the_policy_engine_is_down(tmp_path
 def test_the_last_good_snapshot_decides_while_the_database_is_down(tmp_path):
     h = ready(tmp_path)
     assert call(h).allowed
-    h.snapshots.snap = RuntimeError("db down")
+    h.snapshots.snap = OperationalError("db down")
     outage = call(h)
     assert outage.allowed and outage.snapshot.snapshot_stale is True
 

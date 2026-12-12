@@ -4,6 +4,8 @@ import asyncio
 import io
 import json
 import logging
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -187,6 +189,22 @@ def contract_snapshot(registry):
 
 
 class TestGuardrailJudgment:
+    def test_only_the_same_runtime_can_reuse_a_recent_snapshot(self, tmp_path, contract_snapshot):
+        now = datetime.now(UTC)
+        live = replace(contract_snapshot, now=now, approvals=(approval(
+            valid_from=now - timedelta(minutes=1), valid_until=now + timedelta(minutes=1),
+        ),))
+        runtime, store, snapshots = build_runtime(tmp_path, live)
+        assert pre(runtime.guardrail, synthesized(logging_obj())) is None
+        snapshots.snap = ConnectionError("offline")
+        assert pre(runtime.guardrail, synthesized(logging_obj())) is None
+        first, second = store.of_kind("decision_evaluated")
+        assert not first.payload.get("snapshot_stale") and second.payload["snapshot_stale"]
+        assert len(snapshots.queries) == 3
+        cold, _, _ = build_runtime(tmp_path, snapshots.snap)
+        error = blocked(lambda: pre(cold.guardrail, synthesized(logging_obj())))
+        assert error.code == "MINT-DEPENDENCY-DB"
+
     def test_it_runs_in_parallel_and_ignores_the_raw_request(self, tmp_path):
         runtime, _, _ = build_runtime(tmp_path)
         guardrail = runtime.guardrail

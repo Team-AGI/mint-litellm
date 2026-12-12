@@ -13,8 +13,10 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
 import posixpath
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -137,6 +139,61 @@ class SnapshotSource(Protocol):
     ) -> tuple[str, str | None] | None: ...
 
 
+SNAPSHOT_CACHE_MAX = 4096
+SNAPSHOT_CACHE_SECONDS = 30
+
+
+class SnapshotCache:
+    """한 워커에서 DB 조회 장애 때만 쓰는 질의별 마지막 정상 자료."""
+
+    def __init__(self) -> None:
+        self._owner: tuple[int, str] | None = None
+        self._epoch: int | None = None
+        self._items: OrderedDict[SnapshotQuery, tuple[Snapshot, float]] = OrderedDict()
+
+    def remember(self, query: SnapshotQuery, snapshot: Snapshot) -> None:
+        owner = (os.getpid(), query.instance_id)
+        if self._owner != owner:
+            self._items.clear()
+            self._owner, self._epoch = owner, None
+        # 다른 도구에서 확인한 중지도 즉시 반영한다. 늦게 끝난 이전 세대 조회는 버린다.
+        if snapshot.epoch is None:
+            self._items.clear()
+            return
+        if self._epoch is not None and snapshot.epoch < self._epoch:
+            return
+        if snapshot.epoch != self._epoch:
+            self._items.clear()
+            self._epoch = snapshot.epoch
+        previous = self._items.get(query)
+        if previous and previous[0].now > snapshot.now:
+            return
+        # 사용 횟수와 본인 확인은 DB에서 소비해야 하므로 사본에 남기지 않는다.
+        if snapshot.call_approvals or snapshot.self_confirmations:
+            snapshot = replace(snapshot, call_approvals=(), self_confirmations=())
+        self._items[query] = (snapshot, time.monotonic())
+        self._items.move_to_end(query)
+        if len(self._items) > SNAPSHOT_CACHE_MAX:
+            self._items.popitem(last=False)
+
+    def fallback(self, query: SnapshotQuery, now: datetime) -> Snapshot | None:
+        entry = self._items.get(query)
+        if entry is None or self._owner != (os.getpid(), query.instance_id):
+            return None
+        snapshot, saved = entry
+        if not (
+            0 <= time.monotonic() - saved < SNAPSHOT_CACHE_SECONDS
+            and 0 <= (now - snapshot.now).total_seconds() < SNAPSHOT_CACHE_SECONDS
+        ):
+            self.discard(query)
+            return None
+        # 모든 승인·동의·계약·정책 조건은 이번 판정 시각으로 다시 검사한다.
+        return replace(snapshot, now=now)
+
+    def discard(self, query: SnapshotQuery) -> None:
+        self._items.pop(query, None)
+
+
 @dataclass
 class PipelineDeps:
     config: PluginConfig
@@ -154,8 +211,7 @@ class PipelineDeps:
     list_seen: ListSeen | None = None
     # 원격 서버 주소의 이름 조회 결과 재확인. 없으면 하지 않는다.
     resolve_guard: ResolveGuard | None = None
-    # 질의별 마지막 정상 스냅숏. DB가 응답하지 않는 동안 승인·차단 목록을 이것으로 판정한다.
-    snapshot_cache: dict[SnapshotQuery, Snapshot] = field(default_factory=dict)
+    snapshot_cache: SnapshotCache = field(default_factory=SnapshotCache, repr=False)
 
 
 @dataclass(frozen=True)
@@ -736,7 +792,8 @@ def _argument_patterns(
     timing: StageClock = OFF,
 ) -> dict[str, bool]:
     entries = [*_condition_list(conditions, "allowed_hosts"),
-               *(v for v, org in snapshot.egress_targets if org in (None, principal.org_id))]
+               *(v for v, org, until in snapshot.egress_targets
+                 if org in (None, principal.org_id) and snapshot.now < until)]
     hosts: set[str] = {_host_of(resolved.host)} if approved and resolved.host else set()
     networks = []
     for entry in entries:
@@ -967,10 +1024,7 @@ class PolicyStageResult:
     dependency: Dependency | None = None
 
 
-SNAPSHOT_CACHE_MAX = 4096
-
-
-def _degrade_on_outage(run: _Run) -> PolicyStageResult:
+def _degrade_on_outage(run: _Run, policy_input: dict[str, Any]) -> PolicyStageResult:
     """정책 엔진이 응답하지 않으면 로컬 검사(입력 비밀·패턴)만으로 판정한다. 미승인·차단은 이미
     앞 단계에서 중단됐으므로, 여기까지 온 승인된 호출은 막을 지적이 없으면 통과하고 사건에
     ``policy_degraded``를 남긴다."""
@@ -978,9 +1032,20 @@ def _degrade_on_outage(run: _Run) -> PolicyStageResult:
     if policy is None or policy.dependency is not Dependency.OPA:
         return policy  # type: ignore[return-value]
     run.policy_degraded = True
+    obligations = _local_confirmation(run)
+    if run.snapshot_stale:
+        # DB와 정책 엔진이 함께 멈춰도 이미 확인된 호출별 승인·동의 조건은 지킨다.
+        conditions = policy_input["approval"].get("conditions", {})
+        tool = run.req.hook.tool_name
+        if tool in policy_input["settings"]["high_risk_tools"] or tool in conditions.get(
+            "high_risk_tools", ()
+        ):
+            obligations += (RequireCallApproval(),)
+        if policy_input["consent"]["status"] not in ("not_applicable", "granted"):
+            obligations += (RequireConsent(purpose=conditions["require_consent"]),)
     return PolicyStageResult(
         [(Stage.POLICY, StageResult.passed())], False, PolicyDecision.ALLOW, (),
-        _local_confirmation(run),
+        obligations,
         version.id if version else None, version.bundle_sha256 if version else None,
     )
 
@@ -1519,14 +1584,11 @@ async def _run_stages(run: _Run, deps: PipelineDeps) -> None:
             try:
                 async with asyncio.timeout(run.deadline.remaining()):
                     snapshot = await deps.snapshots.read_snapshot(query)
-                cache = deps.snapshot_cache
-                if len(cache) >= SNAPSHOT_CACHE_MAX and query not in cache:
-                    cache.pop(next(iter(cache)))
-                deps.snapshot_cache[query] = snapshot
             finally:
                 timing.since("snapshot", started)
-            break
         except Exception as exc:
+            from psycopg import OperationalError
+
             log.debug(
                 "스냅숏 조회 실패(%d): %s sqlstate=%s",
                 attempt,
@@ -1535,19 +1597,27 @@ async def _run_stages(run: _Run, deps: PipelineDeps) -> None:
             )
             # 조회는 읽기 전용이라 다시 읽어도 안전하다. 풀에서 나온 끊어진 연결 같은 일시 오류는
             # 같은 예산 안에서 한 번 흡수한다. 시간 초과나 남은 예산이 없으면 다시 읽지 않는다.
-            if attempt == 2 or isinstance(exc, TimeoutError) or run.deadline.remaining() <= 0:
-                # 마지막 정상 스냅숏이 있으면 그것으로 판정한다. 기동 직후처럼 없을 때만 일시 오류.
-                snapshot = deps.snapshot_cache.get(query)
-                if snapshot is None:
-                    stages.dependency = Dependency.DB
-                    stages.add(Stage.SNAPSHOT, StageResult.stop(Reason.DEPENDENCY_FAILURE))
-                    return
-                run.snapshot_stale = True
-                break
+            if isinstance(exc, (ConnectionError, TimeoutError, OperationalError)):
+                if (
+                    attempt == 1 and not isinstance(exc, TimeoutError)
+                    and run.deadline.remaining() > 0
+                ):
+                    continue
+                snapshot = deps.snapshot_cache.fallback(query, deps.clock())
+            else:
+                deps.snapshot_cache.discard(query)
+            if snapshot is None:
+                stages.dependency = Dependency.DB
+                stages.add(Stage.SNAPSHOT, StageResult.stop(Reason.DEPENDENCY_FAILURE))
+                return
+            run.snapshot_stale = True
+        else:
+            deps.snapshot_cache.remember(query, snapshot)
+        break
     assert snapshot is not None
     stages.add(Stage.SNAPSHOT, StageResult.passed())
     run.snapshot = snapshot
-    run.evaluated_at = deps.clock() if run.snapshot_stale else snapshot.now
+    run.evaluated_at = snapshot.now
     settings = snapshot.settings
     run.mode = effective_mode(config.mode_ceiling, settings.mode if settings else Mode.ENFORCE)
     if settings is not None:
@@ -1683,7 +1753,7 @@ async def _run_stages(run: _Run, deps: PipelineDeps) -> None:
         timing.wait()
     run.policy = await policy_stage(deps, snapshot, policy_input, run.deadline.remaining())
     timing.since("policy", started)
-    run.policy = _degrade_on_outage(run)
+    run.policy = _degrade_on_outage(run, policy_input)
     if deps.shadow is not None and run.policy.decision is not None and not run.policy_degraded:
         with contextlib.suppress(Exception):
             deps.shadow(
@@ -1728,6 +1798,13 @@ async def _run_stages(run: _Run, deps: PipelineDeps) -> None:
         and not any(isinstance(o, RequireCallApproval) for o in obligations)
     ):
         obligations = (*obligations, RequireCallApproval())
+    if run.snapshot_stale and any(
+        isinstance(o, RequireCallApproval | RequireUserConfirmation) for o in obligations
+    ):
+        # 소비 여부를 조회할 수 없을 때 같은 요청을 다시 열지 않는다.
+        stages.dependency = Dependency.DB
+        stages.add(Stage.OBLIGATIONS, StageResult.stop(Reason.DEPENDENCY_FAILURE))
+        return
     started = timing.now()
     check = obligation_check(
         snapshot,
@@ -2082,6 +2159,7 @@ def _list_dedup_key(run: _Run, conclusion: Conclusion, deps: PipelineDeps) -> tu
     """도구 목록에서 결과 없이 통과한 판정의 중복 판단 키. 숨김·발견·정지는 키가 없다."""
     if (
         deps.list_seen is None
+        or run.snapshot_stale
         or run.req.operation is not OperationType.RUNTIME_DISCOVERY
         or conclusion.enforced_action is not Action.ALLOW
         or conclusion.evaluated_decision is not Action.ALLOW

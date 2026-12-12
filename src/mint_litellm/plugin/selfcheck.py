@@ -38,6 +38,7 @@ from mint_litellm.plugin.pipeline import (
     Outcome,
     PipelineDeps,
     PolicyEvaluate,
+    SnapshotCache,
     build_request,
     evaluate_request,
 )
@@ -490,6 +491,7 @@ class PluginRuntime:
     _observed_hashes: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
     _list_seen: ListSeen | None = field(default=None, repr=False)
     _resolve_guard: ResolveGuard = field(default_factory=ResolveGuard, repr=False)
+    _snapshot_cache: SnapshotCache = field(default_factory=SnapshotCache, init=False, repr=False)
     _grade: str | None = field(default=None, repr=False)
     _secrets_checked: bool = field(default=False, repr=False)
     _task: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -516,6 +518,7 @@ class PluginRuntime:
         if self._list_seen is None and self.list_enforced and self.config.list_dedup_seconds > 0:
             self._list_seen = ListSeen(self.config.list_dedup_seconds)
         return PipelineDeps(
+            snapshot_cache=self._snapshot_cache,
             list_seen=self._list_seen,
             resolve_guard=self._resolve_guard,
             config=self.config,

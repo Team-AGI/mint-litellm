@@ -48,6 +48,15 @@ def test_without_a_memory_every_list_is_written(tmp_path):
     assert written(h) == 2
 
 
+def test_a_stale_listing_is_recorded_even_after_a_normal_listing(tmp_path):
+    h = with_seen(tmp_path)
+    assert listed(h).allowed
+    h.snapshots.snap = ConnectionError()
+    assert listed(h).allowed
+    assert written(h) == 2
+    assert h.store.of_kind("discovery_evaluated")[-1].payload["snapshot_stale"]
+
+
 def test_a_new_state_epoch_settings_or_policy_version_is_written_again(tmp_path):
     h = with_seen(tmp_path)
     listed(h)

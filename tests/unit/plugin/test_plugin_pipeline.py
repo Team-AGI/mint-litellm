@@ -26,6 +26,7 @@ from plugin_helpers import (
 )
 
 from mint_litellm.compat.litellm_1_106 import HookData, ServerResolutionError
+from mint_litellm.plugin import pipeline
 from mint_litellm.plugin.pipeline import (
     Deadline,
     blocking_reason,
@@ -1092,6 +1093,21 @@ def window_case(kind: str, *, start: datetime | None = None, end: datetime | Non
 class TestValidityWindow:
     """모든 유효 기간은 시작 시각을 포함하고 끝 시각은 포함하지 않는다."""
 
+    @pytest.mark.parametrize(("kind", "expected"), [
+        ("approval", "MINT-APPROVAL-EXPIRED"),
+        ("allowlist", "MINT-ALLOWLIST-EXPIRED"),
+        ("consent", "MINT-CONSENT-EXPIRED"),
+    ])
+    def test_outage_does_not_freeze_the_validity_window(self, tmp_path, kind, expected):
+        snap, evaluate = window_case(kind, end=NOW + ONE_TICK)
+        h = harness(tmp_path, snap, evaluate=evaluate)
+        assert decide(h).allowed
+        h.snapshots.snap = TimeoutError()
+        h.deps.clock = lambda: NOW + ONE_TICK
+        outage = decide(h)
+        assert code(outage) == expected
+        assert outage.snapshot.snapshot_stale and outage.snapshot.evaluated_at == NOW + ONE_TICK
+
     @pytest.mark.parametrize(
         ("kind", "expected"),
         [
@@ -1351,6 +1367,113 @@ class TestSnapshotRetry:
         )
         outcome = decide(h)
         assert code(outcome) == "MINT-DEPENDENCY-DB" and source.calls <= 1
+
+
+class TestSnapshotFallback:
+    def test_retries_never_extend_the_limit_and_recovery_reads_again(self, tmp_path):
+        h = harness(tmp_path)
+        assert decide(h).allowed
+        h.snapshots.snap = TimeoutError()
+        h.deps.clock = lambda: NOW + timedelta(seconds=29)
+        assert decide(h).snapshot.snapshot_stale
+        h.deps.clock = lambda: NOW + timedelta(seconds=30)
+        assert code(decide(h)) == "MINT-DEPENDENCY-DB"
+        h.snapshots.snap = snapshot(now=h.deps.clock())
+        live = decide(h)
+        assert live.allowed and not live.snapshot.snapshot_stale
+
+    def test_absolute_age_and_elapsed_time_both_limit_reuse(self, tmp_path, monkeypatch):
+        h = harness(tmp_path)
+        assert decide(h).allowed
+        h.snapshots.snap = TimeoutError()
+        h.deps.clock = lambda: NOW - ONE_TICK
+        assert code(decide(h)) == "MINT-DEPENDENCY-DB"
+        h.deps.clock = lambda: NOW
+        h.snapshots.snap = snapshot()
+        assert decide(h).allowed
+        h.snapshots.snap = TimeoutError()
+        later = pipeline.time.monotonic() + 30
+        monkeypatch.setattr(pipeline.time, "monotonic", lambda: later)
+        assert code(decide(h)) == "MINT-DEPENDENCY-DB"
+
+    @pytest.mark.parametrize(("change", "expected"), [
+        ({"denials": (denial(),)}, "MINT-DENIED"),
+        ({"server": server_row(status="suspended")}, "MINT-SERVER-SUSPENDED"),
+        ({"settings": SettingsRow(halt_scope="all")}, "MINT-GLOBAL-HALT"),
+    ])
+    def test_a_known_stop_replaces_the_prior_allow(self, tmp_path, change, expected):
+        h = harness(tmp_path)
+        assert decide(h).allowed
+        h.snapshots.snap = snapshot(epoch=8, **change)
+        assert code(decide(h)) == expected
+        h.snapshots.snap = ConnectionError()
+        outcome = decide(h)
+        assert outcome.snapshot.snapshot_stale and code(outcome) == expected
+
+    def test_new_epoch_invalidates_other_queries_even_if_an_old_read_finishes_late(self, tmp_path):
+        h = harness(tmp_path)
+        assert decide(h).allowed
+        first_query = h.snapshots.queries[0]
+        h.snapshots.snap = snapshot(epoch=8, settings=SettingsRow(halt_scope="all"))
+        assert not decide(h, request(tool_name="other")).allowed
+        h.deps.snapshot_cache.remember(first_query, snapshot(epoch=7))
+        h.snapshots.snap = TimeoutError()
+        assert code(decide(h)) == "MINT-DEPENDENCY-DB"
+
+    def test_only_the_original_worker_instance_and_query_match(self, tmp_path, monkeypatch):
+        h = harness(tmp_path)
+        assert decide(h).allowed
+        h.snapshots.snap = TimeoutError()
+        assert code(decide(h, request(tool_name="other"))) == "MINT-DEPENDENCY-DB"
+        assert code(decide(h, request(user_principal(user_id="u2")))) == "MINT-DEPENDENCY-DB"
+        cache, query = h.deps.snapshot_cache, h.snapshots.queries[0]
+        assert cache.fallback(replace(query, instance_id="other"), NOW) is None
+        assert cache.fallback(replace(query, server_id="other"), NOW) is None
+        monkeypatch.setattr(pipeline.os, "getpid", lambda: -1)
+        assert cache.fallback(query, NOW) is None
+
+    def test_only_a_successful_read_refreshes_eviction_order(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pipeline, "SNAPSHOT_CACHE_MAX", 2)
+        h = harness(tmp_path, snapshot(approvals=(approval(all_tools=True),)))
+        for tool in ("a", "b", "a", "c"):
+            assert decide(h, request(tool_name=tool)).allowed
+        h.snapshots.snap = TimeoutError()
+        assert code(decide(h, request(tool_name="b"))) == "MINT-DEPENDENCY-DB"
+        assert decide(h, request(tool_name="a")).allowed
+        assert decide(h, request(tool_name="c")).allowed
+
+    def test_invalid_data_is_not_a_connection_outage(self, tmp_path):
+        h = harness(tmp_path)
+        assert decide(h).allowed
+        h.snapshots.snap = ValueError("bad snapshot")
+        assert code(decide(h)) == "MINT-DEPENDENCY-DB"
+        assert len(h.snapshots.queries) == 2
+        h.snapshots.snap = TimeoutError()
+        assert code(decide(h)) == "MINT-DEPENDENCY-DB"
+
+    @pytest.mark.parametrize("window", [None, NOW + timedelta(minutes=5)])
+    def test_call_approval_is_never_consumed_from_memory(self, tmp_path, window):
+        snap = snapshot(call_approvals=(call_approval(valid_until=window),),
+                        call_review_tools=frozenset({"search"}))
+        h = harness(tmp_path, snap, evaluate=CALL_APPROVAL_OBLIGATION)
+        assert decide(h).allowed
+        h.snapshots.snap = TimeoutError()
+        assert code(decide(h)) == "MINT-DEPENDENCY-DB"
+        h.deps.evaluate = None
+        assert code(decide(h)) == "MINT-DEPENDENCY-DB"
+        assert len(h.store.consumed) == 1
+
+    def test_expired_consent_is_checked_even_if_policy_is_also_down(self, tmp_path):
+        snap = snapshot(
+            approvals=(approval(conditions={"require_consent": "support"}),),
+            consents=(consent(valid_until=NOW + ONE_TICK),),
+        )
+        h = harness(tmp_path, snap)
+        assert decide(h).allowed
+        h.snapshots.snap = TimeoutError()
+        h.deps.clock = lambda: NOW + ONE_TICK
+        h.deps.evaluate = None
+        assert code(decide(h)) == "MINT-CONSENT-EXPIRED"
 
 
 class TestRecording:
