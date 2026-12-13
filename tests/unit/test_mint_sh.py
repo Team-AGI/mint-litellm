@@ -712,14 +712,14 @@ def test_restore_checks_and_reinstates_the_matching_bundle_and_config(tmp_path, 
         (backup / "litellm.config.yaml").write_text("restored: true\n", encoding="utf-8")
     tail = """
 case "$*" in
-    *" check /bundles/mint.tar.gz .restore."*)
+    *" check /bundles/mint.tar.gz tmp."*.restore)
         for file; do :; done
         [ "$(cat "config/$file")" = "restored: true" ] || exit 31
         [ "$(cat)" = "policy-archive" ] || exit 32
         echo check-backup >> "$FAKE_DOCKER_LOG"
         [ "$RESTORE_FAILURE" != check ] || exit 33
         ;;
-    *" publish /bundles/mint.tar.gz .restore."*)
+    *" publish /bundles/mint.tar.gz tmp."*.restore)
         [ "$(cat)" = "policy-archive" ] || exit 34
         echo publish-bundle >> "$FAKE_DOCKER_LOG"
         [ "$RESTORE_FAILURE" != publish ] || exit 35
@@ -735,7 +735,7 @@ esac
     )
     log_file = tmp_path / "docker.log"
     log = log_file.read_text(encoding="utf-8") if log_file.exists() else ""
-    assert not list(config.parent.glob(".restore.*"))
+    assert not list(config.parent.glob("*.restore"))
     if failure == "none":
         assert result.returncode == 0, result.stderr
         assert log.index("check-backup") < log.index("DROP DATABASE IF EXISTS mint")

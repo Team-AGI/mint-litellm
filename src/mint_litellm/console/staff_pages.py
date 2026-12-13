@@ -401,7 +401,7 @@ def intake_detail(intake_id: str, request: Request, actor: StaffActor = Depends(
     row = staff_intakes.detail(actor.sctx, intake_id)
     name_intakes(actor, [row])
     reason = row["decision_reason"] or ""
-    if reason.startswith("check_failed:"):
+    if row["decision"] != "withdrawn" and reason.startswith("check_failed:"):
         _, check, code = reason.split(":", 2)
         reason = labels.pick(labels.CHECK, check) + ": " + labels.pick(labels.CHECK_REASON, code)
     source = source_of(actor, [row["id"]]).get(row["id"], "staff")
@@ -418,7 +418,7 @@ def intake_detail(intake_id: str, request: Request, actor: StaffActor = Depends(
             (actor.sctx.instance_id, row["id"]))
     ] if row["status"] in ("indeterminate", "failed", "passed") else []
     stages = None
-    if source == "endpoint":
+    if source == "endpoint" and row["decision"] != "withdrawn":
         pack = pack_view.read(actor.sctx.control, actor.sctx.instance_id, row["server_id"])
         stages = pack_view.stages(row["status"], bool(pack and pack.get("pack_sha256")))
     delivery = []
