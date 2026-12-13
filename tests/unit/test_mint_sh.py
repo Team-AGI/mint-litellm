@@ -219,6 +219,21 @@ ISSUER_DOCKER = (
 )
 
 
+@pytest.mark.parametrize("command", ["up", "upgrade"])
+def test_existing_issuer_is_ready_before_first_litellm_start(tmp_path, command):
+    trace = (
+        'case "$*" in\n'
+        '  *"up -d opa litellm"*|*"up -d litellm"*) '
+        'echo "issuer:${MINT_KIT_ISSUER_KEY:+ready}" >> "$FAKE_DOCKER_LOG";;\n'
+        'esac\n'
+    )
+    result, log, _ = up_with_issuer(
+        tmp_path, command, docker_tail=trace, existing="sk-existing", existing_control="sk-control"
+    )
+    assert result.returncode == 0, result.stderr
+    assert [line for line in log.splitlines() if line.startswith("issuer:")][0] == "issuer:ready"
+
+
 def up_with_issuer(
     tmp_path, command="up", docker_tail=ISSUER_DOCKER, existing=None, existing_control=None
 ):

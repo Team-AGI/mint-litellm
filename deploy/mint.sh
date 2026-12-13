@@ -135,6 +135,20 @@ drop_stale_key() {
     echo "$(basename "$file")가 LiteLLM에 없어 새로 발급합니다." >&2
 }
 
+# LiteLLM 컨테이너는 compose 값 치환으로 설치 묶음 키 발급 키를 받는다(앱 자격·PC 키 해제가 쓴다).
+# 키는 LiteLLM이 뜬 뒤 만들어지므로 이미 있는 키를 먼저 내보내 두어야 다음 기동에 실린다.
+load_kit_issuer_key() {
+    local dir
+    [ -f .env ] || return 0
+    [ -z "${MINT_KIT_ISSUER_KEY:-}" ] || return 0
+    [ -z "$(env_value MINT_KIT_ISSUER_KEY)" ] || return 0
+    dir="$(env_value MINT_SECRETS_DIR)"
+    if [ -n "$dir" ] && [ -s "$dir/kit_issuer.key" ]; then
+        MINT_KIT_ISSUER_KEY="$(head -n 1 "$dir/kit_issuer.key")"
+        export MINT_KIT_ISSUER_KEY
+    fi
+}
+
 ensure_kit_issuer_key() {
     local file
     file="$(env_value MINT_SECRETS_DIR)/kit_issuer.key"
@@ -622,21 +636,7 @@ cmd_password() {
     [ "$#" -ge 1 ] || fail "사용법: ./mint.sh password <LiteLLM 사용자> [--email <이메일>]"
     local user="$1"
     shift
-    # LiteLLM 컨테이너는 compose 값 치환으로 설치 묶음 키 발급 키를 받는다(앱 자격·PC 키 해제가 쓴다).
-# 키는 LiteLLM이 뜬 뒤 만들어지므로 이미 있는 키를 먼저 내보내 두어야 다음 기동에 실린다.
-load_kit_issuer_key() {
-    local dir
-    [ -f .env ] || return 0
-    [ -z "$(env_value MINT_KIT_ISSUER_KEY)" ] || return 0
-    dir="$(env_value MINT_SECRETS_DIR)"
-    if [ -n "$dir" ] && [ -s "$dir/kit_issuer.key" ]; then
-        MINT_KIT_ISSUER_KEY="$(head -n 1 "$dir/kit_issuer.key")"
-        export MINT_KIT_ISSUER_KEY
-    fi
-}
-load_kit_issuer_key
-
-case "${1:-}" in
+    case "${1:-}" in
         "") issue_ui_password "$user" ;;
         --email) [ -n "${2:-}" ] || fail "--email에는 이메일이 필요합니다."; issue_ui_password "$user" "$2" ;;
         *) fail "사용법: ./mint.sh password <LiteLLM 사용자> [--email <이메일>]" ;;
@@ -826,6 +826,10 @@ cmd_upgrade() {
     register_heal
     echo "업그레이드했습니다.${BACKUP_DIR:+ 백업: $BACKUP_DIR}"
 }
+
+case "${1:-}" in
+    up|upgrade|restore|heal|rotate-kit-key) load_kit_issuer_key ;;
+esac
 
 case "${1:-}" in
     up) cmd_up ;;
