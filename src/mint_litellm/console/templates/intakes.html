@@ -2,29 +2,32 @@
 {% block title %}도입 신청 · MINT{% endblock %}
 {% block page_class %}wide{% endblock %}
 {% block body %}
-<h1>도입 신청</h1>
+<div class="intake-heading"><h1>도입 신청</h1>{% if total %}<span class="muted">처리 대기 {{ waiting }}건</span>{% endif %}
 {% if can(actor, 'intake create') %}<div class="actions"><a class="button primary" href="/intakes/new">신청 등록</a></div>{% endif %}
-{% if total %}
-<div class="grid">
-  <div class="chart" data-chart="{{ dict(funnel, kind='bars') | to_json }}"></div>
-  <div class="cards">
-    {{ m.kpi('처리 대기', waiting, '/intakes') }}
-    {{ m.kpi('24시간 넘게 정체', stalled, '/intakes?status=stalled', level='danger' if stalled) }}
-  </div>
 </div>
+{% if total %}
+<nav class="strip intake-stages" aria-label="진행 단계별 신청">
+  <a class="stat" href="/intakes{{ '?source=' ~ source if source else ('?kind=revision' if kind else '') }}"{% if not wanted %} aria-current="page"{% endif %}><span class="label">전체</span><span class="value">{{ total }}</span></a>
+  {% for label in funnel.labels %}
+  {% set link = funnel.links[loop.index0] %}
+  <a class="stat" href="{{ link }}{{ '&source=' ~ source if source }}{{ '&kind=revision' if kind }}"{% if wanted and link == '/intakes?status=' ~ wanted %} aria-current="page"{% endif %}><span class="label">{{ label }}</span><span class="value">{{ funnel['values'][loop.index0] }}</span></a>
+  {% endfor %}
+  <a class="stat{{ ' danger' if stalled }}" href="/intakes?status=stalled{{ '&source=' ~ source if source }}{{ '&kind=revision' if kind }}"{% if wanted == 'stalled' %} aria-current="page"{% endif %}><span class="label">24시간 넘게 정체</span><span class="value">{{ stalled }}</span></a>
+</nav>
+<details class="intake-chart"><summary>단계별 분포</summary><div class="chart" data-chart="{{ dict(funnel, kind='bars') | to_json }}"></div></details>
 {% endif %}
 {% if sources | length > 1 or source or revision_count %}<nav class="tabs" aria-label="출처"><a href="/intakes{{ '?status=' ~ wanted if wanted }}"{% if not source and not kind %} class="active" aria-current="page"{% endif %}>전체 출처</a>{% if revision_count %}<a href="/intakes?kind=revision"{% if kind %} class="active" aria-current="page"{% endif %}>판 갱신 <span class="count">{{ revision_count }}</span></a>{% endif %}{% for key, label, n in sources %}<a href="/intakes?source={{ key }}{{ '&status=' ~ wanted if wanted }}"{% if key == source %} class="active" aria-current="page"{% endif %}>{{ label }} <span class="count">{{ n }}</span></a>{% endfor %}</nav>{% endif %}
-{% if wanted %}<nav class="tabs" aria-label="필터"><a href="/intakes">전체 <span class="count">{{ total }}</span></a><a class="active" href="/intakes?status={{ wanted }}" aria-current="page">{{ '정체' if wanted == 'stalled' else L.pick(L.INTAKE_STAGE, wanted) }} <span class="count">{{ rows | length }}</span></a></nav>{% endif %}
 {% if rows %}
-<table class="clickable"><thead><tr><th>MCP 서버</th><th>출처</th><th>진행</th><th>결정</th><th>신청자</th><th>접수 시각</th><th>경과</th></tr></thead><tbody>
+<table class="clickable intake-queue"><thead><tr><th>MCP 서버</th><th>출처</th><th>진행</th><th>결정</th><th>신청자</th><th>접수 시각</th><th>경과</th></tr></thead><tbody>
 {% for r in rows %}<tr>
 <td><a href="/intakes/{{ r.id }}">{{ r.server_name }}</a>{% if r.revision_of %} <span class="badge">판 갱신</span>{% endif %}{% if r.server_url %}<br>{{ r.server_url }}{% endif %}<br><span class="muted">{{ m.ident(r.server_id) }}</span> <button type="button" class="copy" data-copy="{{ r.server_id }}">복사</button></td>
 <td>{{ m.source_badge(r.source, r.via_pc) }}</td>
 <td>{{ m.badge(L.INTAKE, r.status) }}</td>
-<td>{% if r.decision %}{{ m.badge(L.DECISION, r.decision) }}{% else %}—{% endif %}</td>
+<td class="verdict">{% if r.decision %}{{ m.badge(L.DECISION, r.decision) }}{% else %}—{% endif %}</td>
 <td>{{ r.requester or (r.requested_by | who) }}</td><td class="nowrap">{{ r.created_at | when }}</td>
 <td class="nowrap">{% if r.stalled %}<span class="badge wait"><span class="icon" aria-hidden="true">{{ ICONS.wait }}</span>{{ r.age | span }}</span>{% elif r.status in ('received', 'checking', 'passed', 'indeterminate') %}{{ r.age | span }}{% else %}—{% endif %}</td>
 </tr>{% endfor %}
 </tbody></table>
-{% else %}{{ m.empty('조건에 맞는 신청이 없습니다', '/intakes', '조건 지우기') }}{% endif %}
+{% elif wanted or source or kind %}{{ m.empty('조건에 맞는 신청이 없습니다', '/intakes', '조건 지우기') }}
+{% else %}{{ m.empty('아직 접수된 도입 신청이 없습니다', '/servers', 'MCP 서버 보기') }}{% endif %}
 {% endblock %}

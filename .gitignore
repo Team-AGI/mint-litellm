@@ -17,3 +17,4 @@ tmp/
 .pyhome/
 .uv-cache/
 tests/integration/config/verified.generated.yaml
+deploy/policy-overrides/

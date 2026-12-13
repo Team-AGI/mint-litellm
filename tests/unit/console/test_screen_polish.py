@@ -201,7 +201,7 @@ def test_every_text_color_has_at_least_4_5_contrast_on_every_surface():
     tokens = dict(re.findall(r"--([\w-]+):\s*(#[0-9a-f]{6});", css[:css.index("* { box-sizing")]))
     surfaces = [tokens[n] for n in ("bg", "bg-subtle", "hover", "accent-soft", "danger-soft",
                                     "ok-soft")]
-    for name in ("text", "muted", "accent", "ok", "wait", "danger", "off"):
+    for name in ("text", "muted", "placeholder", "accent", "ok", "wait", "danger", "off"):
         for surface in surfaces:
             assert ratio(tokens[name], surface) >= 4.5, (name, surface)
     for name in ("accent", "danger"):  # 단추 바탕 위의 글자

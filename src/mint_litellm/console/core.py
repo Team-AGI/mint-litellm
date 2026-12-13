@@ -152,6 +152,7 @@ def _policy_source(env: Mapping[str, str]) -> PolicySource | None:
         bundle_path=Path(env.get("MINT_OPA_BUNDLE_PATH") or "/bundles/mint.tar.gz"),
         opa_url=opa_url,
         timeout_seconds=30.0,
+        shadow_bundle_path=Path(env.get("MINT_OPA_SHADOW_BUNDLE_PATH") or "/bundles/shadow.tar.gz"),
     )
 
 

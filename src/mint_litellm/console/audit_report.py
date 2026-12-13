@@ -23,9 +23,11 @@ from mint_litellm.console.api import safe_cell
 from mint_litellm.console.pages.endpoints_admin import endpoint_view
 from mint_litellm.console.templating import local_time, span
 from mint_litellm.control import endpoint_kits
+from mint_litellm.control.db.connection import fetchone
 from mint_litellm.control.errors import ControlError
 from mint_litellm.control.services import audit_report as period_reads
 from mint_litellm.control.services import dashboard_reads, reads
+from mint_litellm.plugin.policy import bundle as policy_bundle
 
 RANGES = (("7d", "7일", 7), ("30d", "30일", 30), ("90d", "90일", 90))
 DEFAULT_RANGE = "30d"
@@ -70,6 +72,31 @@ def resolve_period(
     )
 
 
+def active_catalog(actor) -> dict[str, Any] | None:
+    source = actor.config.policy_source
+    if source is None:
+        return load_catalog(None)
+    active = fetchone(
+        actor.conn, "SELECT id, bundle_sha256, catalog_sha256 FROM mint.policy_versions "
+        "WHERE instance_id = %s AND status = 'active'", (actor.instance,),
+    )
+    if active is None:
+        return load_catalog(source.root)
+    path = source.bundle_path
+    for candidate in (path, path.with_name(path.name + ".previous")):
+        try:
+            loaded = policy_bundle.read_prepared_bundle(
+                candidate, active["id"], active["bundle_sha256"], active["catalog_sha256"]
+            )
+            if loaded:
+                if policy_bundle.is_organization_bundle(loaded):
+                    return policy_bundle.organization_catalog(loaded)
+                return load_catalog(source.root)
+        except (OSError, ValueError, KeyError):
+            continue
+    return None
+
+
 def load_catalog(root: Path | None) -> dict[str, Any] | None:
     for path in (
         *([root / "policy" / "catalog.json"] if root else []),
@@ -102,6 +129,12 @@ def _percent(part: int, whole: int) -> str:
 def _policy(catalog: dict[str, Any] | None) -> dict:
     if catalog is None:
         return _section("정책 적용 범위", [("정책 목록", "읽지 못함")])
+    if "policies" not in catalog and catalog.get("rules"):
+        rules = catalog["rules"]
+        rows = [[r["id"], r.get("description") or "—"] for r in rules]
+        return _section("정책 적용 범위", [("조직 규칙", len(rows))], [
+            _table("조직 규칙 목록", ["식별자", "설명"], rows),
+        ])
     policies = catalog.get("policies", [])
     count = Counter(p["class"] for p in policies)
     rows = [

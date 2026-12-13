@@ -13,7 +13,13 @@ _spec.loader.exec_module(changelog)
 
 def test_every_fragment_is_a_single_non_empty_bullet():
     files = changelog.fragment_files()
-    assert files
+    if not files:
+        # Immediately after publication all fragments have moved into the versioned log.
+        from mint_litellm import __version__
+
+        log = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        assert f"## [{__version__}]" in log
+        assert "\n- " in log.split(f"## [{__version__}]", 1)[1].split("\n## ", 1)[0]
     for p in files:
         lines = p.read_text(encoding="utf-8").splitlines()
         assert len(lines) == 1 and lines[0].startswith("- ") and lines[0][2:].strip(), p.name

@@ -148,6 +148,17 @@ def test_up_hands_worker_and_staff_passwords_to_init_and_starts_the_worker(tmp_p
     assert "chgrp -R 65532 /app/config && chmod -R g+rX /app/config" in log
 
 
+@pytest.mark.parametrize("args", [("up",), ("upgrade",), ("cli", "status")])
+def test_policy_override_directory_exists_before_the_first_control_container(tmp_path, args):
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    (deploy / "litellm.config.example.yaml").write_text("{}\n", encoding="utf-8")
+    tail = 'case "$*" in *control*) [ -d policy-overrides ] || exit 43;; esac\n'
+    result, _, _ = run(tmp_path, "POSTGRES_PASSWORD=x\n", *args, docker_tail=tail)
+    assert result.returncode == 0, result.stderr
+    assert (deploy / "policy-overrides").is_dir()
+
+
 def test_compose_refuses_to_start_litellm_without_an_export_key():
     text = (SCRIPT.parent / "compose.yaml").read_text(encoding="utf-8")
     litellm = text.split("\n  litellm:\n", 1)[1].split("\n  control:\n", 1)[0]
@@ -217,6 +228,21 @@ ISSUER_DOCKER = (
     '  *"up -d console"*) echo "console-sees:$MINT_KIT_ISSUER_KEY" >> "$FAKE_DOCKER_LOG";;\n'
     "esac\n"
 )
+
+
+@pytest.mark.parametrize("command", ["up", "upgrade"])
+def test_existing_issuer_is_ready_before_first_litellm_start(tmp_path, command):
+    trace = (
+        'case "$*" in\n'
+        '  *"up -d opa litellm"*|*"up -d litellm"*) '
+        'echo "issuer:${MINT_KIT_ISSUER_KEY:+ready}" >> "$FAKE_DOCKER_LOG";;\n'
+        'esac\n'
+    )
+    result, log, _ = up_with_issuer(
+        tmp_path, command, docker_tail=trace, existing="sk-existing", existing_control="sk-control"
+    )
+    assert result.returncode == 0, result.stderr
+    assert [line for line in log.splitlines() if line.startswith("issuer:")][0] == "issuer:ready"
 
 
 def up_with_issuer(
@@ -664,10 +690,65 @@ def test_restore_replaces_both_databases_from_the_folder_and_starts_again(tmp_pa
     (tmp_path / "deploy" / "config" / "litellm.config.yaml").write_text("{}\n", encoding="utf-8")
     result, _, _ = run(tmp_path, "POSTGRES_PASSWORD=x\n", "restore", str(backup))
     assert result.returncode == 0, result.stderr
+    assert "DB 전용 백업" in result.stderr
     log = (tmp_path / "docker.log").read_text(encoding="utf-8")
     assert "DROP DATABASE IF EXISTS mint" in log and "DROP DATABASE IF EXISTS litellm" in log
     assert log.index("stop litellm") < log.index("DROP DATABASE IF EXISTS mint")
     assert "up -d backup" in log
+
+
+@pytest.mark.parametrize("failure", ["none", "check", "publish", "incomplete"])
+def test_restore_checks_and_reinstates_the_matching_bundle_and_config(tmp_path, failure):
+    deploy = tmp_path / "deploy"
+    config = deploy / "config" / "litellm.config.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("before: true\n", encoding="utf-8")
+    backup = tmp_path / "backup folder"
+    backup.mkdir()
+    for name in ("mint.sql", "litellm.sql"):
+        (backup / name).write_text("select 1;\n", encoding="utf-8")
+    (backup / "mint.tar.gz").write_bytes(b"policy-archive")
+    if failure != "incomplete":
+        (backup / "litellm.config.yaml").write_text("restored: true\n", encoding="utf-8")
+    tail = """
+case "$*" in
+    *" check /bundles/mint.tar.gz .restore."*)
+        for file; do :; done
+        [ "$(cat "config/$file")" = "restored: true" ] || exit 31
+        [ "$(cat)" = "policy-archive" ] || exit 32
+        echo check-backup >> "$FAKE_DOCKER_LOG"
+        [ "$RESTORE_FAILURE" != check ] || exit 33
+        ;;
+    *" publish /bundles/mint.tar.gz .restore."*)
+        [ "$(cat)" = "policy-archive" ] || exit 34
+        echo publish-bundle >> "$FAKE_DOCKER_LOG"
+        [ "$RESTORE_FAILURE" != publish ] || exit 35
+        ;;
+    *"up -d opa litellm"*)
+        [ "$(cat config/litellm.config.yaml)" = "restored: true" ] || exit 36
+        ;;
+esac
+"""
+    result, _, _ = run(
+        tmp_path, "POSTGRES_PASSWORD=x\n", "restore", str(backup),
+        docker_tail=tail, extra_env={"RESTORE_FAILURE": failure},
+    )
+    log_file = tmp_path / "docker.log"
+    log = log_file.read_text(encoding="utf-8") if log_file.exists() else ""
+    assert not list(config.parent.glob(".restore.*"))
+    if failure == "none":
+        assert result.returncode == 0, result.stderr
+        assert log.index("check-backup") < log.index("DROP DATABASE IF EXISTS mint")
+        assert log.index("DROP DATABASE IF EXISTS litellm") < log.index("publish-bundle")
+        assert log.index("publish-bundle") < log.index("chgrp -R 65532 /app/config")
+        assert log.index("chgrp -R 65532 /app/config") < log.index("up -d opa litellm")
+        assert config.read_text(encoding="utf-8") == "restored: true\n"
+    else:
+        assert result.returncode != 0 and "복구 중단" in result.stderr
+        assert "up -d opa litellm" not in log
+        assert config.read_text(encoding="utf-8") == "before: true\n"
+        if failure != "publish":
+            assert "DROP DATABASE" not in log
 
 
 def test_restore_without_a_complete_folder_touches_nothing(tmp_path):

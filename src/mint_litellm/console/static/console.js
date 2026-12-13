@@ -13,6 +13,7 @@ function closeSidebar() {
   document.querySelector(".sidebar-backdrop").hidden = true;
   document.querySelector("main").inert = false;
   var sidebar = document.getElementById("sidebar");
+  document.querySelector(".topbar").inert = false;
   sidebar.removeAttribute("role");
   sidebar.removeAttribute("aria-modal");
   updateSidebarButtons();
@@ -32,6 +33,7 @@ function toggleSidebar() {
       document.body.classList.add("menu-visible");
       document.querySelector(".sidebar-backdrop").hidden = false;
       document.querySelector("main").inert = true;
+      document.querySelector(".topbar").inert = true;
       var sidebar = document.getElementById("sidebar");
       sidebar.setAttribute("role", "dialog");
       sidebar.setAttribute("aria-modal", "true");
@@ -136,6 +138,10 @@ var CHARTS = {
   },
 };
 
+document.addEventListener("toggle", function (event) {
+  if (event.target.matches("details[open]")) event.target.querySelectorAll("[data-chart],[data-bars]").forEach(drawChart);
+}, true);
+
 // 이전 속성 형식 호환: data-chart 에 days/allowed/blocked 만 있으면 허용·차단 누적, data-bars 는 세로 막대.
 function normalize(el) {
   var raw = el.hasAttribute("data-bars") ? el.getAttribute("data-bars") : el.getAttribute("data-chart");
@@ -154,7 +160,7 @@ function normalize(el) {
 }
 
 function drawChart(el) {
-  if (!window.echarts) return;
+  if (!window.echarts || !el.clientWidth) return;
   var d = normalize(el);
   var build = CHARTS[d.kind];
   if (!build) return;
@@ -238,7 +244,18 @@ window.addEventListener("pageshow", function (event) {
   if (event.persisted) document.querySelectorAll("button[aria-busy=true]").forEach(releaseBusy);
 });
 document.addEventListener("DOMContentLoaded", function () { initConsole(document); });
-document.addEventListener("htmx:afterSettle", function (event) { initConsole(event.target); });
+document.addEventListener("htmx:afterSettle", function (event) {
+  initConsole(event.target);
+  // 최초 신청 POST에서 받은 완성된 양식만 이어서 제출한다. 뒤로 가기나 오류 응답은 제외한다.
+  var request = event.detail.requestConfig;
+  var resolved = event.target.querySelector(".intake-entry [data-intake-resolved]");
+  if (!resolved || !request || request.verb !== "post" || request.parameters.step || event.detail.xhr.status !== 200) return;
+  var form = resolved.closest("form");
+  if (request.path !== form.getAttribute("action")) return;
+  resolved.removeAttribute("data-intake-resolved");
+  if (form.checkValidity()) form.requestSubmit(form.querySelector('button.primary[type="submit"]'));
+  else form.querySelector("details").open = true;
+});
 document.addEventListener("click", function (event) {
   if (event.target.closest("[data-sidebar-toggle]")) { toggleSidebar(); return; }
   if (event.target.closest("[data-sidebar-close]")) {
@@ -279,7 +296,11 @@ document.addEventListener("click", function (event) {
   var open = event.target.closest("[data-dialog-open]");
   if (open) {
     var dialog = document.getElementById(open.getAttribute("data-dialog-open"));
-    if (dialog && dialog.showModal) dialog.showModal();
+    if (dialog && dialog.showModal) {
+      dialog.showModal();
+      var field = dialog.querySelector('input:not([type="hidden"]):enabled, textarea:enabled, select:enabled');
+      if (field) field.focus();
+    }
   } else if (event.target.closest("[data-dialog-close]")) {
     var parent = event.target.closest("dialog");
     if (parent) parent.close();
@@ -297,6 +318,15 @@ document.addEventListener("keydown", function (event) {
       var first = items[0], last = items[items.length - 1];
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+  }
+  if (!event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && ["j","k","J","K"].includes(event.key)) {
+    var link = event.target.closest(".intake-queue td:first-child a");
+    if (link) {
+      event.preventDefault();
+      var row = link.closest("tr");
+      var next = event.key.toLowerCase() === "j" ? row.nextElementSibling : row.previousElementSibling;
+      if (next) next.querySelector("a").focus();
     }
   }
   if (event.key !== "Escape") return;

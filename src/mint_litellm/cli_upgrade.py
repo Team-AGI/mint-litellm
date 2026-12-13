@@ -1,12 +1,14 @@
 """업그레이드 보조 명령(``./mint.sh upgrade``가 부른다). 1단계 명령 표는 건드리지 않는다."""
 
 import os
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from mint_litellm.control import upgrade_report
 from mint_litellm.control.db.connection import fetchone
+from mint_litellm.control.errors import ControlError
 from mint_litellm.endpoint import kit_build
 from mint_litellm.plugin.policy import bundle as policy_bundle
 from mint_litellm.types.cli_commands import ADMIN_ONLY, ALL_ROLES, CliCommand
@@ -49,13 +51,37 @@ def _policy(run) -> None:
     from mint_litellm import cli  # cli가 이 모듈을 불러오므로 늦게 가져온다
 
     a = run.args
-    prepared = policy_bundle.prepare_bundle(Path(a.policy_root), "probe", opa=a.opa)
     active = fetchone(
         run.conn,
-        "SELECT id, catalog_sha256 FROM mint.policy_versions"
+        "SELECT id, catalog_sha256, bundle_sha256 FROM mint.policy_versions"
         " WHERE instance_id = %s AND status = 'active'",
         (run.cfg.instance_id,),
     )
+    if active:
+        path = Path(a.bundle_path)
+        for candidate in (path, path.with_name(path.name + ".previous")):
+            loaded = policy_bundle.read_prepared_bundle(
+                candidate, active["id"], active["bundle_sha256"], active["catalog_sha256"],
+            )
+            if loaded and policy_bundle.is_organization_bundle(loaded):
+                try:
+                    changed = policy_bundle.recheck_organization(
+                        loaded, Path(a.policy_root), a.opa
+                    )
+                except (OSError, ValueError, TypeError, LookupError, AttributeError,
+                        subprocess.SubprocessError) as exc:
+                    raise ControlError(
+                        "활성 조직 정책이 새 판본과 호환되지 않습니다. "
+                        "조직 원본을 수정해 다시 검증하십시오."
+                    ) from exc
+                run.data.update(changed=changed, version=active["id"], reapply=changed)
+                run.say(f"조직 정책 판본 {active['id']}을(를) 재검증해 유지합니다.")
+                if changed:
+                    run.say("기본 규칙이 바뀌었습니다. 새 기준을 반영하려면 조직 원본으로 "
+                            "policy activate <새판본> --policy-mode overlay "
+                            "--policy-dir <조직폴더> 를 실행하십시오.")
+                return
+    prepared = policy_bundle.prepare_bundle(Path(a.policy_root), "probe", opa=a.opa)
     version = f"catalog-{prepared.catalog_sha256[:12]}"
     changed = active is None or active["catalog_sha256"] != prepared.catalog_sha256
     run.data.update(changed=changed, version=version)

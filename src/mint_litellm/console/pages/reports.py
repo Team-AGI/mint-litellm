@@ -19,9 +19,9 @@ api_router = APIRouter(dependencies=[Depends(require_csrf)])
 def make(actor: Actor, range_name, since, until) -> dict:
     zone = actor.config.zone
     start, end = audit_report.resolve_period(zone, range_name, since, until)
-    root = actor.config.policy_source.root if actor.config.policy_source else None
     return audit_report.build(
-        actor.conn, actor.instance, start, end, zone=zone, catalog=audit_report.load_catalog(root)
+        actor.conn, actor.instance, start, end, zone=zone,
+        catalog=audit_report.active_catalog(actor),
     )
 
 

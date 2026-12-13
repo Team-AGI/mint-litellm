@@ -21,6 +21,23 @@ class PolicySource:
     bundle_path: Path
     opa_url: str
     timeout_seconds: float
+    organization_mode: str = "default"
+    organization_dir: Path | None = None
+    shadow_bundle_path: Path | None = None
+
+
+def _prepare(source: PolicySource, version_id: str) -> policy_bundle.PreparedBundle:
+    try:
+        return policy_bundle.prepare_bundle(
+            source.root, version_id, opa=source.opa,
+            organization_mode=source.organization_mode, organization_dir=source.organization_dir,
+        )
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or b"").decode("utf-8", "replace").strip()
+        raise ControlError(f"정책 시험이 실패했습니다: {detail}") from None
+    except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError,
+            subprocess.TimeoutExpired) as error:
+        raise ControlError(f"정책 번들을 준비할 수 없습니다: {error}") from None
 
 
 def activate(
@@ -37,7 +54,8 @@ def activate(
     """
     row = fetchone(
         conn,
-        "SELECT status FROM mint.policy_versions WHERE instance_id = %s AND id = %s",
+        "SELECT status, bundle_sha256, catalog_sha256 FROM mint.policy_versions"
+        " WHERE instance_id = %s AND id = %s",
         (instance_id, version_id),
     )
     if row and row["status"] != "validated":
@@ -45,15 +63,23 @@ def activate(
             f"판본 {version_id}은(는) {row['status']} 상태입니다. "
             "새 판본 이름으로 다시 실행하십시오."
         )
-    try:
-        bundle = policy_bundle.prepare_bundle(source.root, version_id, opa=source.opa)
-    except FileNotFoundError as error:
-        raise ControlError(f"정책 번들을 준비할 수 없습니다: {error}") from None
-    except subprocess.CalledProcessError as error:
-        detail = (error.stderr or error.stdout or b"").decode("utf-8", "replace").strip()
-        raise ControlError(f"정책 시험이 실패했습니다: {detail}") from None
-    except (ValueError, OSError, KeyError) as error:
-        raise ControlError(f"정책 번들이 올바르지 않습니다: {error}") from None
+    bundle = None
+    if (row and source.shadow_bundle_path and source.organization_mode == "default"
+            and source.organization_dir is None):
+        shadow = fetchone(
+            conn, "SELECT bundle_sha256 FROM mint.policy_shadow WHERE instance_id = %s"
+            " AND version_id = %s", (instance_id, version_id),
+        )
+        if shadow and shadow["bundle_sha256"] == row["bundle_sha256"]:
+            bundle = policy_bundle.read_prepared_bundle(
+                source.shadow_bundle_path, version_id, row["bundle_sha256"], row["catalog_sha256"],
+            )
+            if bundle is None:
+                raise ControlError(
+                    "검증된 시험 판본 번들을 찾을 수 없습니다. 시험 판본을 다시 올리십시오."
+                )
+    if bundle is None:
+        bundle = _prepare(source, version_id)
 
     async def publish(archive: bytes) -> None:
         policy_bundle.publish_bundle(source.bundle_path, archive)
@@ -125,7 +151,8 @@ def prepare_shadow(
         raise ControlError(f"판본 {version_id}은(는) 이미 적용 중입니다.")
     row = fetchone(
         conn,
-        "SELECT status FROM mint.policy_versions WHERE instance_id = %s AND id = %s",
+        "SELECT status, bundle_sha256, catalog_sha256 FROM mint.policy_versions"
+        " WHERE instance_id = %s AND id = %s",
         (instance_id, version_id),
     )
     if row and row["status"] != "validated":
@@ -133,15 +160,11 @@ def prepare_shadow(
             f"판본 {version_id}은(는) {row['status']} 상태입니다. "
             "새 판본 이름으로 다시 실행하십시오."
         )
-    try:
-        bundle = policy_bundle.prepare_bundle(source.root, version_id, opa=source.opa)
-    except FileNotFoundError as error:
-        raise ControlError(f"정책 번들을 준비할 수 없습니다: {error}") from None
-    except subprocess.CalledProcessError as error:
-        detail = (error.stderr or error.stdout or b"").decode("utf-8", "replace").strip()
-        raise ControlError(f"정책 시험이 실패했습니다: {detail}") from None
-    except (ValueError, OSError, KeyError) as error:
-        raise ControlError(f"정책 번들이 올바르지 않습니다: {error}") from None
+    bundle = _prepare(source, version_id)
+    if row and (bundle.bundle_sha256, bundle.catalog_sha256) != (
+        row["bundle_sha256"], row["catalog_sha256"],
+    ):
+        raise ControlError("등록된 시험 판본과 정책 내용이 다릅니다. 새 판본 이름을 지정하십시오.")
 
     async def run() -> None:
         async with await psycopg.AsyncConnection.connect(database_url) as aconn:

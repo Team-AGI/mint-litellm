@@ -135,6 +135,20 @@ drop_stale_key() {
     echo "$(basename "$file")가 LiteLLM에 없어 새로 발급합니다." >&2
 }
 
+# LiteLLM 컨테이너는 compose 값 치환으로 설치 묶음 키 발급 키를 받는다(앱 자격·PC 키 해제가 쓴다).
+# 키는 LiteLLM이 뜬 뒤 만들어지므로 이미 있는 키를 먼저 내보내 두어야 다음 기동에 실린다.
+load_kit_issuer_key() {
+    local dir
+    [ -f .env ] || return 0
+    [ -z "${MINT_KIT_ISSUER_KEY:-}" ] || return 0
+    [ -z "$(env_value MINT_KIT_ISSUER_KEY)" ] || return 0
+    dir="$(env_value MINT_SECRETS_DIR)"
+    if [ -n "$dir" ] && [ -s "$dir/kit_issuer.key" ]; then
+        MINT_KIT_ISSUER_KEY="$(head -n 1 "$dir/kit_issuer.key")"
+        export MINT_KIT_ISSUER_KEY
+    fi
+}
+
 ensure_kit_issuer_key() {
     local file
     file="$(env_value MINT_SECRETS_DIR)/kit_issuer.key"
@@ -283,6 +297,8 @@ check_hmac_keys() {
 
 require_env() {
     [ -f .env ] || fail ".env가 없습니다. .env.example을 복사해 값을 채우십시오."
+    # control의 읽기 전용 바인드 마운트가 호스트 폴더를 root 소유로 만들기 전에 준비한다.
+    mkdir -p policy-overrides
     ensure_secrets
     ensure_generated
     check_hmac_keys
@@ -622,21 +638,7 @@ cmd_password() {
     [ "$#" -ge 1 ] || fail "사용법: ./mint.sh password <LiteLLM 사용자> [--email <이메일>]"
     local user="$1"
     shift
-    # LiteLLM 컨테이너는 compose 값 치환으로 설치 묶음 키 발급 키를 받는다(앱 자격·PC 키 해제가 쓴다).
-# 키는 LiteLLM이 뜬 뒤 만들어지므로 이미 있는 키를 먼저 내보내 두어야 다음 기동에 실린다.
-load_kit_issuer_key() {
-    local dir
-    [ -f .env ] || return 0
-    [ -z "$(env_value MINT_KIT_ISSUER_KEY)" ] || return 0
-    dir="$(env_value MINT_SECRETS_DIR)"
-    if [ -n "$dir" ] && [ -s "$dir/kit_issuer.key" ]; then
-        MINT_KIT_ISSUER_KEY="$(head -n 1 "$dir/kit_issuer.key")"
-        export MINT_KIT_ISSUER_KEY
-    fi
-}
-load_kit_issuer_key
-
-case "${1:-}" in
+    case "${1:-}" in
         "") issue_ui_password "$user" ;;
         --email) [ -n "${2:-}" ] || fail "--email에는 이메일이 필요합니다."; issue_ui_password "$user" "$2" ;;
         *) fail "사용법: ./mint.sh password <LiteLLM 사용자> [--email <이메일>]" ;;
@@ -683,21 +685,87 @@ cmd_backup() {
     echo "이 백업에는 .env와 비밀 폴더($(env_value MINT_SECRETS_DIR))가 들어 있지 않습니다. 두 곳도 따로 안전하게 보관하십시오."
 }
 
-# 백업 폴더(cmd_backup 또는 매일 백업이 만든 것)의 두 데이터베이스를 되돌리고 다시 기동한다.
-# 운영 데이터베이스를 덮어쓰므로 폴더를 직접 지정해야만 돈다. 비밀 폴더와 .env는 건드리지 않는다.
-cmd_restore() {
+restore_policy_files() {
+    "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint python control -c '
+import os, sys
+from pathlib import Path
+
+from mint_litellm.plugin.policy.bundle import _archive_identity, publish_bundle
+
+phase, target, config = sys.argv[1:]
+archive = sys.stdin.buffer.read()
+identity = _archive_identity(archive)
+if identity is None:
+    sys.exit("백업의 mint.tar.gz가 손상됐거나 판본·해시가 일치하지 않습니다.")
+if phase == "check":
+    import yaml
+    try:
+        document = yaml.safe_load(Path("/app/config", config).read_bytes())
+    except (OSError, yaml.YAMLError):
+        sys.exit("백업의 LiteLLM 설정을 읽을 수 없습니다.")
+    if not isinstance(document, dict):
+        sys.exit("백업의 LiteLLM 설정은 YAML 객체여야 합니다.")
+else:
+    import psycopg
+    with psycopg.connect(os.environ["MINT_DATABASE_URL"]) as connection:
+        active = connection.execute(
+            "SELECT id, bundle_sha256 FROM mint.policy_versions WHERE instance_id = %s AND status = %s",
+            (os.environ.get("MINT_INSTANCE_ID") or "default", "active"),
+        ).fetchone()
+    if active is not None and active != identity:
+        sys.exit("복구한 DB의 활성 정책 판본·해시가 백업 번들과 다릅니다.")
+    publish_bundle(Path(target), archive)
+' "$1" "$BUNDLE_FILE" "$2"
+}
+
+# 매일 백업은 DB 두 개만 담는다. 수동 백업은 같은 폴더의 정책 번들과 LiteLLM 설정도 되돌린다.
+cmd_restore() (
     require_env
-    local dir="${1:-}" database
-    { [ -s "$dir/mint.sql" ] && [ -s "$dir/litellm.sql" ]; }         || fail "사용법: ./mint.sh restore <백업 폴더>(mint.sql과 litellm.sql이 있어야 합니다)"
+    local dir="${1:-}" database config_tmp="" step="백업 확인" stopped=0
+    if [ -z "$dir" ] || [ ! -s "$dir/mint.sql" ] || [ ! -s "$dir/litellm.sql" ]; then
+        fail "사용법: ./mint.sh restore <백업 폴더>(mint.sql과 litellm.sql이 있어야 합니다)"
+    fi
+    trap '
+        code=$?
+        if [ -n "$config_tmp" ]; then rm -f -- "$config_tmp"; fi
+        if [ "$code" -ne 0 ]; then
+            echo "복구 중단: $step" >&2
+            [ "$stopped" = 0 ] || echo "서비스가 중지됐거나 복구가 일부 진행됐을 수 있습니다. 원인을 고친 뒤 같은 백업 폴더로 다시 복구하십시오." >&2
+        fi
+    ' EXIT
+    if [ -e "$dir/mint.tar.gz" ] || [ -e "$dir/litellm.config.yaml" ]; then
+        if [ ! -s "$dir/mint.tar.gz" ] || [ ! -s "$dir/litellm.config.yaml" ]; then
+            fail "전체 백업에는 mint.tar.gz와 litellm.config.yaml이 모두 있어야 합니다."
+        fi
+        mkdir -p config
+        config_tmp="$(mktemp config/.restore.XXXXXX)"
+        cp -- "$dir/litellm.config.yaml" "$config_tmp"
+        "${COMPOSE[@]}" build litellm
+        restore_policy_files check "${config_tmp##*/}" < "$dir/mint.tar.gz"
+    else
+        echo "경고: DB 전용 백업입니다. 현재 정책 번들과 LiteLLM 설정을 사용합니다. 복구 뒤 ./mint.sh cli check로 정책을 대조하십시오." >&2
+    fi
+    step="데이터베이스 복구"
     "${COMPOSE[@]}" up -d --wait postgres
-    "${COMPOSE[@]}" --profile worker --profile console stop litellm worker inspector console
+    stopped=1
+    "${COMPOSE[@]}" --profile worker --profile console stop litellm worker inspector console backup
+    if [ -n "$config_tmp" ]; then
+        "${COMPOSE[@]}" stop opa
+    fi
     for database in mint litellm; do
         "${COMPOSE[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d postgres             -c "DROP DATABASE IF EXISTS $database WITH (FORCE)" -c "CREATE DATABASE $database" < /dev/null
         "${COMPOSE[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -q -U postgres -d "$database" < "$dir/$database.sql" > /dev/null
     done
-    echo "복원했습니다: $dir"
+    if [ -n "$config_tmp" ]; then
+        step="정책 번들과 LiteLLM 설정 복구"
+        restore_policy_files publish "${config_tmp##*/}" < "$dir/mint.tar.gz"
+        mv -fT -- "$config_tmp" config/litellm.config.yaml
+        config_tmp=""
+    fi
+    step="서비스 재기동"
     cmd_up
-}
+    echo "복원했습니다: $dir"
+)
 
 # 업그레이드 단계. "설명|함수" 순서가 곧 실행 순서이며 --dry-run은 이 표만 보인다.
 # 이미지 빌드·데이터베이스 확인·백업까지는 이전 판본이 그대로 돈다. 서비스를 멈춘 뒤에는 마이그레이션
@@ -826,6 +894,10 @@ cmd_upgrade() {
     register_heal
     echo "업그레이드했습니다.${BACKUP_DIR:+ 백업: $BACKUP_DIR}"
 }
+
+case "${1:-}" in
+    up|upgrade|restore|heal|rotate-kit-key) load_kit_issuer_key ;;
+esac
 
 case "${1:-}" in
     up) cmd_up ;;

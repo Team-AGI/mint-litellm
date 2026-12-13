@@ -803,8 +803,7 @@ def alert_acknowledge(alert_id: str, request: Request, actor: Actor = Depends(pa
 
 def policy_names(actor: Actor) -> dict[str, str]:
     """정책 식별자 -> 운영자가 읽는 이름(정책 목록의 규칙 설명)."""
-    root = actor.config.policy_source.root if actor.config.policy_source else None
-    catalog = audit_report.load_catalog(root) or {}
+    catalog = audit_report.active_catalog(actor) or {}
     return {r["id"]: r["description"] for r in catalog.get("rules", []) if r.get("description")}
 
 

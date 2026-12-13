@@ -1,13 +1,42 @@
 # MINT for LiteLLM
 
-![License: MIT](https://img.shields.io/badge/license-MIT-blue) ![LiteLLM 1.106.6 · 1.108.5](https://img.shields.io/badge/LiteLLM-1.106.6%20%C2%B7%201.108.5-informational) ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-informational)
+![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-1f4287) ![License: MIT](https://img.shields.io/badge/license-MIT-blue) ![LiteLLM 1.106.6 · 1.108.5](https://img.shields.io/badge/LiteLLM-1.106.6%20%C2%B7%201.108.5-informational) ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-informational)
 
 MINT for LiteLLM은 LiteLLM 프록시에 붙어 AI 에이전트의 MCP 도구 호출을 승인·판정·기록하는 플러그인입니다.
 
 > [!NOTE]
 > MINT는 사전 판정 훅을 지나는 LiteLLM MCP 도구 호출과, 관리형으로 설치한 단말의 호출 전 훅이 보내는 MCP·지원 내장 도구 호출을 판정합니다. 게이트웨이를 거치지 않는 직접 연결, 훅이 없는 하네스, `prompts`·`resources`는 집행 범위 밖이며 `/mcp/proxy` 경로의 판정은 확인되지 않았습니다. 모델 요청에 담긴 외부 MCP 연결 지시는 별도로 검사합니다. 경로별 보장과 한계는 [보장과 한계](docs/보장과-한계.md)에 있습니다.
 
-![MINT for LiteLLM 구성도](docs/images/architecture.png)
+## 구성
+
+```mermaid
+flowchart LR
+    Admin["관리자와 직원 웹 화면"] --> Console
+    Client["AI 클라이언트"] -->|원격 MCP 호출| Proxy
+    Client -->|관리형 호출 훅| Kit["직원 PC의 MINT 키트"]
+    Kit -->|호출 판정과 결과 보고| Proxy
+
+    subgraph Stack["MINT for LiteLLM · Docker Compose"]
+        Proxy["LiteLLM 프록시 · 인증 · MCP 전송"]
+        Hooks["MINT 플러그인 · 호출 전후 훅"]
+        Console["MINT 콘솔 · 신청과 승인"]
+        Worker["작업 실행기 · 검사와 권한 동기화"]
+        Policy["OPA · 활성 정책 번들"]
+        Store["PostgreSQL · 승인 · 계약 · 판정 원장"]
+        Redis["Redis · 공유 계수와 캐시"]
+
+        Proxy <-->|프로세스 안에서 판정| Hooks
+        Proxy --> Redis
+        Hooks --> Policy
+        Hooks --> Store
+        Console --> Store
+        Worker --> Store
+        Worker -->|서버 등록과 키 권한 반영| Proxy
+    end
+
+    Proxy -->|허용된 원격 호출| Remote["원격 MCP 서버"]
+    Kit -->|승인된 로컬 실행| Local["로컬 MCP 서버"]
+```
 
 ## 소개
 
@@ -39,6 +68,7 @@ cp .env.example .env   # 비밀값은 up이 채웁니다
 ```
 
 처음 `up`은 LiteLLM이 자기 DB를 준비하느라 몇 분 걸립니다. 설정 항목은 [설정](docs/설정.md)에 있습니다.
+첫 배포판은 `v0.1.0`입니다. 릴리스 태그 선택부터 서비스를 올리는 순서와 공개 주소 설정은 [빠른 시작](docs/QUICKSTART.md)에 있습니다.
 
 ## 빠른 시작
 
@@ -46,7 +76,7 @@ cp .env.example .env   # 비밀값은 up이 채웁니다
 
 새 설치에는 기본 관리자 계정 `root` / `rootroot`와 `admin1`~`admin3` / `adminadmin`이 있습니다. 기본 비밀번호로 로그인하면 화면 위에 바꾸라는 알림이 뜨며, 바꾼 비밀번호는 재기동·업그레이드 뒤에도 유지됩니다.
 
-콘솔 상단의 「LiteLLM 콘솔」을 누르면 추가 로그인 없이 같은 사용자로 LiteLLM 관리 화면에 들어갑니다. LiteLLM 사용자·팀은 MINT 계정·역할로 자동 동기화되므로 MINT 계정을 따로 만들지 않습니다.
+LiteLLM 관리 화면 주소를 설정하면 콘솔의 「LiteLLM 콘솔」에서 같은 사용자로 관리 화면에 들어갑니다. LiteLLM 사용자·팀 정보는 MINT의 계정과 역할을 정하는 데 쓰입니다.
 
 **직원 PC 연결**
 
@@ -63,11 +93,17 @@ irm https://<콘솔 주소>/kit/<코드>/install.ps1 | iex
 
 **MCP 서버 신청과 승인**
 
-직원 PC에서 `mint add <MCP 서버 주소>`로 신청하면 목적 한 칸만 묻습니다. 로컬 서버는 `mint add <이름> -- uvx <패키지>==<판본>` 형식으로 신청합니다.
+직원 PC에서 `mint server add <MCP 서버 주소>`로 신청하면 목적 한 칸만 묻습니다. 로컬 서버는 `mint server add <이름> -- uvx <패키지>==<판본>` 형식으로 신청합니다. 이전 명령인 `mint add`도 사용할 수 있습니다.
 
 관리자가 콘솔 「도입 신청」에서 승인을 누르면 권한과 관리형 PC 설정의 반영이 자동으로 이어집니다. 신청 화면의 적용 상태는 승인→LiteLLM 등록→키 반영→PC 수신→시작→도구 발견→첫 응답 순으로 진행되며, 로컬 서버의 LiteLLM 등록은 「해당 없음」으로 표시됩니다. 하네스가 기존 도구 목록을 붙잡고 있으면 새 세션에서 확인합니다.
 
 운영 명령은 `./mint.sh cli <명령>`, 판본 올리기는 `./mint.sh upgrade`입니다.
+
+## 조직 정책과 운영
+
+설치에는 기본 정책이 포함됩니다. 관리자는 `policy activate`의 `--policy-mode overlay`로 일부 규칙과 데이터를 합치거나 `replace`로 전체 번들을 선택합니다. 기본값은 `default`입니다. 활성 조직 정책은 제품 업그레이드 뒤에도 사용합니다. [조직별 실행 정책](policy/ORGANIZATION.md)
+
+운영 백업은 `./mint.sh backup`으로 만들고 두 데이터베이스는 `./mint.sh restore <백업 폴더>`로 복구합니다. 복구할 때 정책 번들과 LiteLLM 설정도 같은 시점으로 맞춥니다. [빠른 시작의 업데이트와 복구](docs/QUICKSTART.md#업데이트와-복구)
 
 ## 제로트러스트 구성요소와의 대응
 
@@ -114,13 +150,16 @@ LiteLLM 1.106.6, 1.108.5(LTS)와 Python 3.12 이상을 지원합니다.
 
 | 문서 | 내용 |
 | --- | --- |
+| [빠른 시작](docs/QUICKSTART.md) | 설치와 첫 호출, 조직 정책, 업데이트와 복구 |
 | [운영](docs/운영.md) | 운영자가 매일·주기적으로 하는 일과 화면·명령 |
 | [설정](docs/설정.md) | 환경 변수, LiteLLM 설정, 정책 엔진, 배포 묶음, 지표 |
 | [CLI](docs/CLI.md) | `mint-litellm` 명령, 증빙, 경보와 웹훅 형식 |
 | [보장과 한계](docs/보장과-한계.md) | MINT가 보장하는 것과 보장하지 않는 것 |
 | [업그레이드](docs/업그레이드.md) | 이전 판본에서 올릴 때의 점검 목록 |
+| [조직별 실행 정책](policy/ORGANIZATION.md) | 기본 정책 사용, 일부 수정, 전체 교체 |
+| [AI 에이전트 스킬](skills/README.md) | 정책 작성과 MCP 도입을 지원하는 스킬 |
 | [개발](docs/개발.md) | 의존성 잠금, 이미지 고정, 통합 시험 |
 
 ## 라이선스
 
-MIT
+[MIT](LICENSE)

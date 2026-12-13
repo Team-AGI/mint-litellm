@@ -177,6 +177,7 @@ services:
     volumes:
       - ./config:/app/config
       - bundles:/bundles
+      - ./policy-overrides:/policy-overrides:ro
       - export:/var/lib/mint/export
       - ${MINT_SECRETS_DIR}:/run/mint-secrets
     depends_on:

@@ -1,0 +1,4 @@
+interface:
+  display_name: "MINT for LiteLLM 조직 정책"
+  short_description: "MINT for LiteLLM 조직 정책 번들 후보를 작성하고 검증합니다."
+  default_prompt: "$mint-policy로 LiteLLM 조직 정책의 업무 시간 변경을 별도 후보로 만들어 주세요."

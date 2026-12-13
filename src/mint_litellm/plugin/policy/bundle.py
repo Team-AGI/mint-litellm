@@ -23,6 +23,12 @@ from mint_litellm.types.ids import new_uuid7
 
 DATA_FILE = "mint/data/data.json"
 META_FILE = "mint/meta/data.json"
+ORGANIZATION_MODE = "_mint_organization_mode"
+ORGANIZATION_CATALOG = "_mint_organization_catalog"
+BASE_REVISION = "_mint_base_revision"
+EXTERNAL_BUILTINS = {
+    "http.send", "net.lookup_ip_addr", "opa.runtime", "json.match_schema", "json.verify_schema",
+}
 
 
 class BundleContentMismatch(ValueError):
@@ -230,15 +236,184 @@ def _validate_hours(hours: object) -> None:
         raise ValueError("business start must precede end")
 
 
+def _organization_files(directory: Path, extensions: set[str]) -> dict[str, bytes]:
+    files = {}
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink() or not path.resolve().is_relative_to(directory):
+            raise ValueError(f"policy source contains a link: {path.name}")
+        if path.is_file() and path.suffix in extensions:
+            files[path.relative_to(directory).as_posix()] = path.read_bytes()
+    return files
+
+
+def _overlay_data(default: dict, patch: dict, /) -> dict:
+    result = default.copy()
+    for key, value in patch.items():
+        before = result.get(key)
+        result[key] = _overlay_data(before, value) if (
+            isinstance(before, dict) and isinstance(value, dict)
+        ) else value
+    return result
+
+
+def _organization_bundle(
+    root: Path, mode: str, directory: Path, base: dict[str, bytes],
+) -> tuple[dict[str, bytes], bytes, dict[str, bytes]]:
+    directory = directory.resolve(strict=True)
+    override = _organization_files(directory / "bundle", {".rego", ".json", ".yaml", ".yml"})
+    if not override or any(
+        not name.startswith("mint/") or (not name.endswith(".rego") and name != DATA_FILE)
+        or name.endswith("_test.rego") for name in override
+    ):
+        raise ValueError("organization policy requires bundle/mint Rego or mint/data/data.json")
+    if mode == "overlay" and DATA_FILE in override:
+        patch = parse_data_json(override[DATA_FILE])
+        if not isinstance(patch, dict):
+            raise ValueError("organization data patch must be a JSON object")
+        override[DATA_FILE] = canonical_json(_overlay_data(parse_data_json(base[DATA_FILE]), patch))
+    source = {**base, **override} if mode == "overlay" else override
+    data = parse_data_json(source[DATA_FILE])
+    if not isinstance(data, dict):
+        raise ValueError("organization policy data must be a JSON object")
+    if {ORGANIZATION_MODE, ORGANIZATION_CATALOG, BASE_REVISION}.intersection(data):
+        raise ValueError("reserved organization metadata")
+    data[ORGANIZATION_MODE] = mode
+    if mode == "overlay":
+        data[BASE_REVISION] = bundle_content_sha256(base, {})
+    catalog = directory / "catalog.json"
+    if mode == "overlay" and not catalog.exists():
+        catalog = root / "policy" / "catalog.json"
+    if catalog.is_symlink() or not catalog.is_file():
+        raise ValueError("missing or invalid organization catalog")
+    raw = catalog.read_bytes()
+    data[ORGANIZATION_CATALOG] = raw.decode("utf-8")
+    source[DATA_FILE] = canonical_json(data)
+    tests = _organization_files(directory / "tests", {".rego"})
+    if any(not name.endswith("_test.rego") for name in tests):
+        raise ValueError("organization tests must end in _test.rego")
+    return source, raw, tests
+
+
+def _validate_organization_data(data: dict) -> None:
+    for name in ("secret_markers", "description_markers"):
+        values = data.get(name)
+        if (not isinstance(values, list) or (name == "description_markers" and not values)
+                or any(type(value) is not str or not value for value in values)):
+            raise ValueError(f"invalid {name}")
+    risk = data["risk"]
+    for name, required in (
+        ("data", {"public", "internal", "confidential", "restricted"}),
+        ("action", {"read", "write", "external_send", "delete", "credential_access"}),
+    ):
+        scores = risk[name]
+        if not isinstance(scores, dict) or not required <= scores.keys() or any(
+            type(score) is not int or score < 0 for score in scores.values()
+        ):
+            raise ValueError(f"invalid risk {name} scores")
+    grades = risk["grades"]
+    irreversible = risk["irreversible"]
+    if (not isinstance(grades, list) or not grades or
+            any(type(grade) is not str or not grade for grade in grades) or
+            risk.get("high_risk_from", "high") not in grades):
+        raise ValueError("invalid risk grades")
+    if (not isinstance(irreversible, list) or
+            any(type(action) is not str or action not in risk["action"]
+                for action in irreversible)):
+        raise ValueError("invalid irreversible actions")
+
+
+def _contract_inputs() -> list[dict]:
+    # 실제 요청이나 자격 없이 미승인·승인·고위험 호출 경로를 모두 확인한다.
+    request = {
+        "principal": {"type": "user", "id": "sample", "key_id": "k", "org_id": "o",
+                      "org_source": "user", "team_id": None, "claimed_end_user_id": None},
+        "server": {"id": "s", "status": "approved", "transport": "http", "auth_type": "none",
+                   "provider_allowed": True, "auth_server_allowed": True,
+                   "contract_status": "none", "identity_kind": "remote"},
+        "tool": {"name": "read"}, "arguments": {"keys": [], "sizes": {}},
+        "consent": {"status": "not_applicable", "source": None},
+        "time": {"iso": "2026-12-01T00:00:00Z", "ns": 1796083200000000000},
+        "settings": {"high_risk_tools": []}, "mode": "enforce", "operation": "tool_call",
+    }
+    approved = {**request, "approval": {"present": True, "id": "a", "class": "standard",
+                                        "scope_type": "user", "expires_in_days": 1,
+                                        "conditions": {}}}
+    return [{}, {**request, "approval": {"present": False}}, approved,
+            {**approved, "settings": {"high_risk_tools": ["read"]}}]
+
+
+def _validate_organization_bundle(
+    command: list[str], contents: dict[str, bytes], tests: dict[str, bytes],
+    policy_version_id: str, bundle_sha256: str,
+) -> None:
+    from mint_litellm.plugin.obligations import normalize_policy_output
+    from mint_litellm.plugin.policy.opa_client import PolicyOutput
+
+    meta = {"policy_version_id": policy_version_id, "bundle_sha256": bundle_sha256}
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        bundle = root / "bundle"
+        for name, body in {**contents, META_FILE: json.dumps(meta).encode()}.items():
+            path = bundle / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+        capabilities = json.loads(subprocess.check_output(
+            [*command, "capabilities", "--current"], timeout=30,
+        ))
+        capabilities["builtins"] = [
+            entry for entry in capabilities["builtins"] if entry["name"] not in EXTERNAL_BUILTINS
+        ]
+        capabilities["allow_net"] = []
+        caps = root / "capabilities.json"
+        caps.write_text(json.dumps(capabilities), encoding="utf-8")
+        contract = json.loads(contents[DATA_FILE])
+        for sample in _contract_inputs():
+            probe = subprocess.run(
+                [*command, "eval", "--fail", "--strict-builtin-errors", "--stdin-input",
+                 "--capabilities", str(caps), "--bundle", str(bundle),
+                 "[data.mint.decision, data.mint.context]"],
+                input=json.dumps(sample).encode(), check=True, capture_output=True, timeout=30,
+            )
+            result = json.loads(probe.stdout)["result"][0]["expressions"][0]["value"]
+            decision, context = result
+            output = PolicyOutput.model_validate(decision)
+            normalized = normalize_policy_output(
+                output.decision, output.policy_ids, output.obligations
+            )
+            if (output.policy_version_id != policy_version_id
+                    or output.bundle_sha256 != bundle_sha256 or normalized.failure
+                    or (sample and output.missing_inputs)):
+                raise ValueError("invalid organization decision contract")
+            if context.get("bundle") != meta or any(
+                context.get(key) != contract[key]
+                for key in ("secret_markers", "description_markers", "risk")
+            ):
+                raise ValueError("invalid organization context contract")
+        for name, body in tests.items():
+            path = bundle / "tests" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+        subprocess.run(
+            [*command, "test", "--capabilities", str(caps), "--bundle", str(bundle)],
+            check=True, capture_output=True, timeout=60,
+        )
+
+
 def prepare_bundle(
     root: Path,
     policy_version_id: str,
     *,
     opa: str | Sequence[str] = "opa",
     opa_policy_path: str | None = None,
+    organization_mode: str = "default",
+    organization_dir: Path | None = None,
 ) -> PreparedBundle:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", policy_version_id):
         raise ValueError("invalid policy version")
+    if (organization_mode not in {"default", "overlay", "replace"}
+            or (organization_mode == "default") != (organization_dir is None)
+            or (organization_dir is not None and opa_policy_path is not None)):
+        raise ValueError("organization policy requires overlay or replace and a policy directory")
     root = root.resolve()
     bundle_dir = root / "policy" / "bundle"
     files = sorted(
@@ -246,33 +421,57 @@ def prepare_bundle(
          and p.relative_to(bundle_dir).as_posix() != META_FILE),
         key=lambda p: p.relative_to(bundle_dir).as_posix(),
     )
-    if not files or any(
+    if (organization_mode != "replace" and not files) or any(
         p.is_symlink() or not p.resolve().is_relative_to(bundle_dir) for p in files
     ):
         raise ValueError("invalid bundle files")
     contents = [(p.relative_to(bundle_dir).as_posix(), p.read_bytes()) for p in files]
     source = dict(contents)
+    tests = {}
+    if organization_dir is None:
+        catalog = (root / "policy" / "catalog.json").read_bytes()
+    else:
+        source, catalog, tests = _organization_bundle(
+            root, organization_mode, organization_dir, source
+        )
+        contents = sorted(source.items())
     if {name for name in source if name.endswith(".json")} != {DATA_FILE}:
         raise ValueError("invalid bundle data files")
     data = parse_data_json(source[DATA_FILE])
-    _validate_hours(json.loads(source[DATA_FILE])["business_hours"])
-    catalog = (root / "policy" / "catalog.json").read_bytes()
+    raw_data = json.loads(source[DATA_FILE])
+    _validate_hours(raw_data["business_hours"])
     catalog_data = json.loads(catalog)
-    if not {"R1", "R2", "R3", "R4"} <= {rule["id"] for rule in catalog_data["rules"]}:
+    rule_ids = [rule["id"] for rule in catalog_data["rules"]]
+    if organization_dir and (
+        not rule_ids or len(rule_ids) != len(set(rule_ids))
+        or any(not isinstance(item.get("id"), str) or not item.get("id")
+               or not isinstance(item.get("class"), str)
+               for item in catalog_data.get("policies", []))
+    ):
+        raise ValueError("invalid organization catalog")
+    if (organization_mode != "replace" and not {"R1", "R2", "R3", "R4"} <= set(rule_ids)
+            or organization_mode == "replace" and (
+                any(type(identifier) is not str or not identifier for identifier in rule_ids)
+                or len(rule_ids) != len(set(rule_ids))
+            )):
         raise ValueError("invalid catalog")
     command = [opa] if isinstance(opa, str) else list(opa)
-    subprocess.run(
-        [*command, "test", opa_policy_path or str(root / "policy")],
-        check=True,
-        capture_output=True,
-    )
-    if any((bundle_dir / name).read_bytes() != content for name, content in contents):
-        raise ValueError("bundle changed during validation")
-    if (root / "policy" / "catalog.json").read_bytes() != catalog:
-        raise ValueError("catalog changed during validation")
     sha = bundle_content_sha256(
         {name: content for name, content in contents if name != DATA_FILE}, {DATA_FILE: data}
     )
+    if organization_dir is not None:
+        _validate_organization_data(raw_data)
+        _validate_organization_bundle(command, source, tests, policy_version_id, sha)
+    else:
+        subprocess.run(
+            [*command, "test", opa_policy_path or str(root / "policy")],
+            check=True,
+            capture_output=True,
+        )
+        if any((bundle_dir / name).read_bytes() != content for name, content in contents):
+            raise ValueError("bundle changed during validation")
+        if (root / "policy" / "catalog.json").read_bytes() != catalog:
+            raise ValueError("catalog changed during validation")
     meta = json.dumps({"policy_version_id": policy_version_id, "bundle_sha256": sha}).encode()
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz") as archive:
@@ -334,6 +533,62 @@ def _archive_identity(data: bytes) -> tuple[str, str] | None:
 def publish_bundle(path: Path, archive: bytes) -> None:
     """번들을 원자적으로 게시한다."""
     _write_atomic(path.resolve(), archive)
+
+
+def read_prepared_bundle(
+    path: Path, version: str, digest: str, catalog_sha256: str,
+) -> PreparedBundle | None:
+    if not path.is_file():
+        return None
+    archive = path.read_bytes()
+    if _archive_identity(archive) != (version, digest):
+        return None
+    return PreparedBundle(version, digest, catalog_sha256, archive)
+
+
+def is_organization_bundle(bundle: PreparedBundle) -> bool:
+    with tarfile.open(fileobj=io.BytesIO(bundle.archive), mode="r:gz") as archive:
+        try:
+            data = json.load(archive.extractfile(DATA_FILE))
+        except KeyError:
+            return False
+    return isinstance(data, dict) and data.get(ORGANIZATION_MODE) in ("overlay", "replace")
+
+
+def organization_catalog(bundle: PreparedBundle) -> dict | None:
+    with tarfile.open(fileobj=io.BytesIO(bundle.archive), mode="r:gz") as archive:
+        data = json.load(archive.extractfile(DATA_FILE))
+    raw = data.get(ORGANIZATION_CATALOG)
+    if (not isinstance(raw, str)
+            or hashlib.sha256(raw.encode()).hexdigest() != bundle.catalog_sha256):
+        return None
+    return json.loads(raw)
+
+
+def recheck_organization(bundle: PreparedBundle, root: Path, opa: str) -> bool:
+    """활성판을 현행 계약으로 재검증하고, 병합의 기반이 바뀌었으면 True를 돌려준다."""
+    with tarfile.open(fileobj=io.BytesIO(bundle.archive), mode="r:gz") as archive:
+        contents = {}
+        for entry in archive:
+            if entry.name == META_FILE:
+                continue
+            path = Path(entry.name)
+            if (not entry.isfile() or path.is_absolute() or ".." in path.parts
+                    or not entry.name.startswith("mint/")):
+                raise ValueError("invalid archive member")
+            contents[entry.name] = archive.extractfile(entry).read()
+    data = json.loads(contents[DATA_FILE])
+    _validate_organization_data(data)
+    _validate_organization_bundle(
+        [opa], contents, {}, bundle.policy_version_id, bundle.bundle_sha256
+    )
+    if data[ORGANIZATION_MODE] != "overlay":
+        return False
+    directory = root / "policy" / "bundle"
+    base = {p.relative_to(directory).as_posix(): p.read_bytes()
+            for p in directory.rglob("*") if p.is_file() and p.suffix in {".rego", ".json"}
+            and p.relative_to(directory).as_posix() != META_FILE}
+    return bundle_content_sha256(base, {}) != data.get(BASE_REVISION)
 
 
 def keep_active_bundle(path: Path, version_id: str, active_sha: str) -> None:
