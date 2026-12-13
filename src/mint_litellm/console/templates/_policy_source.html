@@ -1,0 +1,45 @@
+{% import "macros.html" as m %}
+<section aria-labelledby="policy-source-title">
+<h2 id="policy-source-title">적용 정책</h2>
+{% if active_policy.state == "none" %}
+  <p class="muted">등록된 활성 정책 판본이 없습니다.</p>
+{% else %}
+  {% set modes = {"default": "기본 정책", "overlay": "조직 맞춤 · 일부 수정", "replace": "조직 맞춤 · 전체 교체"} %}
+  <dl class="detail">
+    <dt>정책 구성</dt><dd>{% if active_policy.state == "match" %}{{ modes[active_policy.mode] }} ({{ active_policy.mode }}){% else %}확인 불가{% endif %}</dd>
+    <dt>등록 판본</dt><dd>{{ active_policy.id }}</dd>
+    <dt>등록 번들 SHA-256</dt><dd>{{ m.copy_hash(active_policy.bundle_sha256) }}</dd>
+    <dt>현재 번들 파일</dt><dd>{% if active_policy.state == "match" %}등록된 판본·해시와 일치{% else %}현재 파일에서 등록된 판본·해시를 확인하지 못했습니다.{% endif %}</dd>
+  </dl>
+  {% if active_rules %}
+  <details>
+    <summary>현재 번들의 규칙 {{ active_rules | length }}개 보기</summary>
+    <table class="compact"><thead><tr><th scope="col">정책 ID</th><th scope="col">규칙 설명</th><th scope="col">판정·의무</th></tr></thead><tbody>
+    {% for rule in active_rules %}<tr><td>{{ rule.id }}</td><td>{{ rule.description | blank }}</td><td>{{ rule.output | blank }}</td></tr>{% endfor %}
+    </tbody></table>
+  </details>
+  {% elif active_policy.state == "match" %}
+  <p class="muted">이 판본의 정책 카탈로그를 확인하지 못했습니다.</p>
+  {% endif %}
+{% endif %}
+{% if actor.role == "admin" %}
+<details>
+  <summary>조직 정책 만들기</summary>
+  <dl class="detail">
+    <dt>일부 수정 (overlay)</dt><dd>기본 Rego와 데이터를 조직 규칙으로 보완합니다.</dd>
+    <dt>전체 교체 (replace)</dt><dd>조직의 Rego·데이터·카탈로그로 정책을 구성합니다.</dd>
+    <dt>조직에서 설정</dt><dd>허용·차단, 의무, 업무 시간, 검사 표지, 위험 등급</dd>
+    <dt>제품에서 집행</dt><dd>서버와 호출자의 신원 확인, 승인·철회, 계약 대조, 단말 실행 통제</dd>
+  </dl>
+  <p>배포 저장소에서 $mint-policy 스킬을 사용할 수 있습니다.</p>
+  <p>명령으로 시작하려면 전체 교체 예제를 복사합니다.</p>
+  {{ m.copy_cmd('mkdir -p deploy/policy-overrides && mkdir deploy/policy-overrides/org-policy && cp -R examples/policy/replace/. deploy/policy-overrides/org-policy/') }}
+  <p>규칙과 테스트를 확인한 뒤 새 판본을 적용합니다.</p>
+  {{ m.copy_cmd('./deploy/mint.sh cli policy activate org-v1 --policy-mode replace --policy-dir /policy-overrides/org-policy') }}
+  <p>일부 수정은 overlay 예제와 옵션을 씁니다.</p>
+  <p>OPA가 적재한 정책도 대조할 수 있습니다.</p>
+  {{ m.copy_cmd('./deploy/mint.sh cli check') }}
+  <p><a href="https://github.com/Team-AGI/mint-litellm/blob/main/policy/ORGANIZATION.md" hx-boost="false" rel="noreferrer">정책 작성·시험 적용 안내</a> · <a href="https://github.com/Team-AGI/mint-litellm/tree/main/skills/mint-policy" hx-boost="false" rel="noreferrer">정책 작성 스킬</a></p>
+</details>
+{% endif %}
+</section>

@@ -5679,6 +5679,8 @@ def tab4_lines(model: dict, ui: dict) -> list[str]:
 
 
 def screen_color(text: str, code: str, color: bool) -> str:
+    if code in ("31", "33"):
+        code = {"31": "91", "33": "93"}[code]
     return f"\x1b[{code}m{text}\x1b[0m" if color else text
 
 
@@ -5704,6 +5706,9 @@ def screen_head(model: dict, ui: dict, width: int, color: bool) -> tuple[list[st
     state = "● 연결됨" if model["connected"] else "● " + NO_GATEWAY
     mark = screen_color(" MINT ", "1;7;94", color)
     title = " 엔드포인트 · MCP 연결 관리"
+    if 7 + cell_width(title) + cell_width(state) > width:
+        title = ""
+    state = clip(state, max(1, width - 7 - cell_width(title)))
     head = mark + title + " " * max(1, width - 6 - cell_width(title) - cell_width(state))
     head += screen_color(state, "32" if model["connected"] else "31", color)
     # 상태 탭은 건수가 없다. 서버·신청 탭에만 건수를 붙인다.
@@ -5714,10 +5719,22 @@ def screen_head(model: dict, ui: dict, width: int, color: bool) -> tuple[list[st
     extra = ("", f" 실패 {bad}" if bad else "", f" 검사 {waits}" if waits else "", "")
     names = [f"{i + 1} {t}" + (f" {counts[i]}{extra[i]}" if counts[i] is not None else "")
              for i, t in enumerate(TABS)]
-    tabs = "  ".join(screen_color(f" {n} ", "7", color) if i == ui["tab"] else f" {n} "
-                     for i, n in enumerate(names))
-    if not color:
-        tabs = "  ".join(f"[{n}]" if i == ui["tab"] else f" {n} " for i, n in enumerate(names))
+    active = ui["tab"]
+    start = 0
+    while start < active and sum(cell_width(name) + 4 for name in names[start:active + 1]) - 2 > width:
+        start += 1
+    visible = []
+    used = 0
+    for i, name in enumerate(names[start:], start):
+        size = cell_width(name) + 2 + (2 if visible else 0)
+        if used + size > width:
+            break
+        if i == active:
+            visible.append(screen_color(f" {name} ", "7", color) if color else f"[{name}]")
+        else:
+            visible.append(f" {name} ")
+        used += size
+    tabs = "  ".join(visible)
     return [head, tabs], counts
 
 
@@ -5743,7 +5760,8 @@ def key_bar(keys: list[tuple[str, str]], width: int, color: bool) -> list[str]:
 def render_screen(model: dict, ui: dict, width: int = 80, height: int = 24,
                   color: bool = False) -> list[str]:
     """화면 한 장. ANSI 코드는 표시 폭에 포함하지 않는다."""
-    width, height = max(width, 40), max(height, 12)
+    if width < 32 or height < 10:
+        return [clip("창을 넓혀 주세요 (32×10)", width)]
     top, counts = screen_head(model, ui, width, color)
     tab = ui["tab"]
     body = (tab1_lines(model), tab2_lines(model, ui), tab3_lines(model, ui),
@@ -5814,29 +5832,45 @@ def wrap_cells(text: str, width: int) -> list[str]:
 def render_intake(model: dict, form: dict, width: int = 80, height: int = 24,
                   color: bool = False) -> list[str]:
     """새 도입 신청 전용 화면. 1 입력 · 2 확인 · 3 결과. 앱 바·탭·키 안내는 다른 화면과 같다."""
-    width, height = max(width, 40), max(height, 12)
+    if width < 32 or height < 10:
+        return [clip("창을 넓혀 주세요 (32×10)", width)]
     top, _ = screen_head(model, {"tab": 2}, width, color)
     step = form["step"]
+    compact = height < 18
     rows: list[str] = []
     if step == 1:
         title = "새 도입 신청 · 1/3 입력"
         keys = [("Enter", "다음"), ("Tab", "칸 이동"), ("Esc", "취소")]
         for i, label in enumerate(INTAKE_FIELDS):
             on = form["focus"] == i
-            rows += [label, f"{'>' if on else ' '} {form['values'][i]}{'_' if on else ''}",
-                     f"  {INTAKE_EXAMPLES[i]}", ""]
+            value = form["values"][i]
+            if compact:
+                value = clip(value, width - 7)
+            rows += [label, f"{'>' if on else ' '} {value}{'_' if on else ''}"]
+            if not compact:
+                rows += [f"  {INTAKE_EXAMPLES[i]}", ""]
     elif step == 2:
         title = "새 도입 신청 · 2/3 확인"
         keys = [("Enter", "제출"), ("e", "고치기"), ("Esc", "취소")]
-        rows = ["아래 내용으로 신청합니다", ""]
-        rows += [f"{pad(label, 16)}{value}" for label, value in form["preview"]]
+        if compact:
+            preview = sorted(form["preview"], key=lambda row: row[0] not in ("주소", "실행 명령", "목적"))
+            rows = [clip(f"{label}  {value}", width - 4) for label, value in preview]
+        else:
+            rows = ["아래 내용으로 신청합니다", ""]
+            rows += [f"{pad(label, 16)}{value}" for label, value in form["preview"]]
     else:
         title = "새 도입 신청 · 3/3 결과"
         keys = [("아무 키", "신청 목록으로")] if form["ok"] else [
             ("Enter", "고치기"), ("Esc", "취소")]
         rows = list(form["result"])
+        if compact and rows:
+            rows = [rows[-1], *rows[:-1]]
     if form.get("error"):
-        rows += ["", "! " + form["error"]]
+        error = "! " + form["error"]
+        if step == 1 and compact and height < 15:
+            rows[0:0] = [clip(error, width - 4)]
+        else:
+            rows += ["", error]
     wrapped = [part for r in rows if r is not None for part in wrap_cells(r, width - 4)]
     box = screen_box(title, wrapped, width, color)
     bars = key_bar(keys, width, color)
@@ -5878,7 +5912,7 @@ def intake_preview(form: dict, gateway: Gateway, home: Path, submit: bool) -> No
     form["step"] = 2
 
 
-TEXT_KEYS = {"enter", "esc", "tab", "backspace", "up", "down", "left", "right", "q"}
+TEXT_KEYS = {"enter", "esc", "tab", "backspace", "up", "down", "left", "right"}
 
 
 def intake_screen(model: dict, gateway: Gateway, home: Path, read=None, out=None) -> str:
@@ -5960,7 +5994,7 @@ def handle_key(key: str, ui: dict, model: dict) -> str | None:
 
 
 def read_key(text: bool = False) -> str:
-    """키 하나를 이름으로(1·2·3, left/right/up/down, enter, esc, 글자). 입력이 끝나면 q.
+    """키 하나를 이름으로(1·2·3, left/right/up/down, enter, esc, 글자). EOF는 메뉴 종료 또는 입력 취소.
 
     ``text``이면 글자를 있는 그대로(대소문자·한글) 주고 tab·backspace도 이름으로 준다."""
     fold = (lambda c: c) if text else str.lower
@@ -5972,7 +6006,7 @@ def read_key(text: bool = False) -> str:
             return {"H": "up", "P": "down", "K": "left", "M": "right"}.get(msvcrt.getwch(), "")
         named = {"\r": "enter", "\x1b": "esc", "\x03": "q"}
         if text:
-            named |= {"\t": "tab", "\x08": "backspace"}
+            named |= {"\t": "tab", "\x08": "backspace", "\x03": "esc"}
         return named.get(char, fold(char))
     import select
     import termios
@@ -5984,7 +6018,7 @@ def read_key(text: bool = False) -> str:
         tty.setcbreak(fd)
         raw = os.read(fd, 1)
         if not raw:
-            return "q"
+            return "esc" if text else "q"
         if raw == b"\x1b":
             if select.select([fd], [], [], 0.05)[0]:
                 raw += os.read(fd, 2)
@@ -6127,7 +6161,7 @@ def run_screen(kit, state: dict, gateway: Gateway | None, actions, read=read_key
 def screen_loop(kit, state, gateway, actions, read, out, ui, model) -> int:
     while True:
         size = shutil.get_terminal_size((80, 24))
-        width, height = max(size.columns, 40), max(size.lines, 12)
+        width, height = size.columns, size.lines
         color = bool(getattr(out, "isatty", lambda: False)() and "NO_COLOR" not in os.environ
                      and os.environ.get("TERM") != "dumb")
         lines = render_screen(model, ui, width, height, color)
