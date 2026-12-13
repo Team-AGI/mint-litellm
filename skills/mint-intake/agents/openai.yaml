@@ -1,0 +1,4 @@
+interface:
+  display_name: "MINT for LiteLLM 도입 신청"
+  short_description: "MFL 직원 PC에서 MCP를 신청하고 신청 번호로 진행 상태를 확인합니다"
+  default_prompt: "$mint-intake로 주소와 사용 목적을 받아 MCP 도입을 신청해 줘."
