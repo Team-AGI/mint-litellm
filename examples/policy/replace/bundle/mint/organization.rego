@@ -2,10 +2,9 @@ package mint.decision
 
 import rego.v1
 
-approved := object.get(input, ["approval", "present"], false) == true
-decision := "Allow" if approved
+decision := "Allow" if object.get(input, ["approval", "present"], false) == true
 else := "Block"
-policy_ids := [] if approved
+policy_ids := [] if decision == "Allow"
 else := ["ORG-001"]
 obligations := []
 observable := false

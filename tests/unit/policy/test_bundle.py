@@ -303,3 +303,13 @@ def test_rules_reference_only_policy_data_under_mint():
     assert sources
     for source in sources:
         assert not _data_violations(source.read_text(encoding="utf-8")), source.name
+
+
+@pytest.mark.skipif(shutil.which("opa") is None, reason="requires OPA CLI")
+@pytest.mark.parametrize("mode", ["overlay", "replace"])
+def test_organization_examples_pass_real_decision_contract(mode):
+    candidate = prepare_bundle(
+        ROOT, f"test-{mode}", organization_mode=mode,
+        organization_dir=ROOT / "examples" / "policy" / mode,
+    )
+    assert candidate.archive

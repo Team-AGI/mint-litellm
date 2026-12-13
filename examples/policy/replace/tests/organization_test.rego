@@ -11,4 +11,6 @@ test_missing_approval_blocks if {
 test_present_approval_allows if {
     result := data.mint.decision with input as {"approval": {"present": true}}
     result.decision == "Allow"
+    result.policy_ids == []
+    count(object.keys(result)) == 7
 }
