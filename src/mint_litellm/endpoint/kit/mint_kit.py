@@ -5721,7 +5721,10 @@ def screen_head(model: dict, ui: dict, width: int, color: bool) -> tuple[list[st
              for i, t in enumerate(TABS)]
     active = ui["tab"]
     start = 0
-    while start < active and sum(cell_width(name) + 4 for name in names[start:active + 1]) - 2 > width:
+    while (
+        start < active
+        and sum(cell_width(name) + 4 for name in names[start : active + 1]) - 2 > width
+    ):
         start += 1
     visible = []
     used = 0
@@ -5853,7 +5856,9 @@ def render_intake(model: dict, form: dict, width: int = 80, height: int = 24,
         title = "새 도입 신청 · 2/3 확인"
         keys = [("Enter", "제출"), ("e", "고치기"), ("Esc", "취소")]
         if compact:
-            preview = sorted(form["preview"], key=lambda row: row[0] not in ("주소", "실행 명령", "목적"))
+            preview = sorted(
+                form["preview"], key=lambda row: row[0] not in ("주소", "실행 명령", "목적")
+            )
             rows = [clip(f"{label}  {value}", width - 4) for label, value in preview]
         else:
             rows = ["아래 내용으로 신청합니다", ""]
@@ -5994,7 +5999,7 @@ def handle_key(key: str, ui: dict, model: dict) -> str | None:
 
 
 def read_key(text: bool = False) -> str:
-    """키 하나를 이름으로(1·2·3, left/right/up/down, enter, esc, 글자). EOF는 메뉴 종료 또는 입력 취소.
+    """키 이름이나 입력한 글자를 반환한다. EOF는 메뉴를 닫거나 입력을 취소한다.
 
     ``text``이면 글자를 있는 그대로(대소문자·한글) 주고 tab·backspace도 이름으로 준다."""
     fold = (lambda c: c) if text else str.lower
