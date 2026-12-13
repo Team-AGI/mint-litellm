@@ -49,13 +49,23 @@ def _policy(run) -> None:
     from mint_litellm import cli  # cli가 이 모듈을 불러오므로 늦게 가져온다
 
     a = run.args
-    prepared = policy_bundle.prepare_bundle(Path(a.policy_root), "probe", opa=a.opa)
     active = fetchone(
         run.conn,
-        "SELECT id, catalog_sha256 FROM mint.policy_versions"
+        "SELECT id, catalog_sha256, bundle_sha256 FROM mint.policy_versions"
         " WHERE instance_id = %s AND status = 'active'",
         (run.cfg.instance_id,),
     )
+    if active:
+        path = Path(a.bundle_path)
+        for candidate in (path, path.with_name(path.name + ".previous")):
+            loaded = policy_bundle.read_prepared_bundle(
+                candidate, active["id"], active["bundle_sha256"], active["catalog_sha256"],
+            )
+            if loaded and policy_bundle.is_organization_bundle(loaded):
+                run.data.update(changed=False, version=active["id"])
+                run.say(f"조직 정책 판본 {active['id']}을(를) 유지합니다.")
+                return
+    prepared = policy_bundle.prepare_bundle(Path(a.policy_root), "probe", opa=a.opa)
     version = f"catalog-{prepared.catalog_sha256[:12]}"
     changed = active is None or active["catalog_sha256"] != prepared.catalog_sha256
     run.data.update(changed=changed, version=version)

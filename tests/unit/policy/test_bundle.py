@@ -12,10 +12,12 @@ from mint_litellm.plugin.policy.bundle import (
     _validate_hours,
     bundle_content_sha256,
     canonical_json,
+    is_organization_bundle,
     keep_active_bundle,
     parse_data_json,
     prepare_bundle,
     publish_bundle,
+    read_prepared_bundle,
     restore_bundle,
 )
 
@@ -119,6 +121,50 @@ def test_extra_data_files_are_rejected(tmp_path, monkeypatch):
 def test_invalid_business_hours_rejected():
     with pytest.raises(ValueError):
         _validate_hours({"tz": "invalid", "days": [1], "start": "09:00", "end": "18:00"})
+
+
+@pytest.mark.parametrize("mode", ["overlay", "replace"])
+def test_organization_modes_publish_only_the_checked_content(tmp_path, monkeypatch, mode):
+    checked = {}
+    monkeypatch.setattr(
+        "mint_litellm.plugin.policy.bundle._validate_organization_bundle",
+        lambda command, contents, tests, version, digest: checked.update(contents),
+    )
+    path = ROOT / "examples" / "policy" / mode
+    prepared = prepare_bundle(ROOT, "org-v1", organization_mode=mode, organization_dir=path)
+    with tarfile.open(fileobj=io.BytesIO(prepared.archive), mode="r:gz") as archive:
+        served_data = json.load(archive.extractfile("mint/data/data.json"))
+        assert served_data == json.loads(checked["mint/data/data.json"])
+        if mode == "overlay":
+            assert served_data["business_hours"]["start"] == "08:30"
+            assert served_data["business_hours"]["days"] == [1, 2, 3, 4, 5]
+            assert served_data["business_hours"]["tz"] == "Asia/Seoul"
+            assert "mint/policy.rego" in archive.getnames()
+        else:
+            assert "mint/policy.rego" not in archive.getnames()
+            assert "mint/organization.rego" in archive.getnames()
+        assert not any("_test.rego" in name for name in archive.getnames())
+    target = tmp_path / "org.tar.gz"
+    publish_bundle(target, prepared.archive)
+    assert read_prepared_bundle(
+        target, prepared.policy_version_id, prepared.bundle_sha256, prepared.catalog_sha256
+    ) == prepared
+    assert read_prepared_bundle(target, "other", prepared.bundle_sha256, prepared.catalog_sha256) is None
+    assert is_organization_bundle(prepared)
+
+
+def test_bad_organization_data_fails_before_opa_or_publication(monkeypatch, tmp_path):
+    override = tmp_path / "bundle" / "mint" / "data"
+    override.mkdir(parents=True)
+    (override / "data.json").write_text('{"business_hours":{"start":"24:00"}}')
+    monkeypatch.setattr(
+        "mint_litellm.plugin.policy.bundle._validate_organization_bundle",
+        lambda *args: pytest.fail("OPA should not see invalid data"),
+    )
+    with pytest.raises(ValueError, match="invalid business time"):
+        prepare_bundle(ROOT, "org-v1", organization_mode="overlay", organization_dir=tmp_path)
+    with pytest.raises(ValueError, match="requires overlay or replace"):
+        prepare_bundle(ROOT, "org-v1", organization_dir=tmp_path)
 
 
 def _archive(name: str, *, content: str | None = None) -> tuple[bytes, str]:

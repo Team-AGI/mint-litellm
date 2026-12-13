@@ -1,0 +1,5 @@
+{
+  "rules": [
+    {"id": "ORG-001", "description": "승인 없는 호출 차단", "observable": false, "output": "Block"}
+  ]
+}

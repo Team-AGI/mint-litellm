@@ -540,12 +540,16 @@ def _sync_status(run: Run) -> None:
 
 def _policy_source(run: Run, url_env: str = "MINT_OPA_URL") -> policy_versions.PolicySource:
     a = run.args
+    organization_dir = getattr(a, "policy_dir", None)
     source = policy_versions.PolicySource(
         root=Path(a.policy_root),
         opa=a.opa,
         bundle_path=Path(a.bundle_path),
         opa_url=a.opa_url or run.environ.get(url_env, ""),
         timeout_seconds=a.timeout,
+        organization_mode=getattr(a, "policy_mode", "default"),
+        organization_dir=Path(organization_dir) if organization_dir else None,
+        shadow_bundle_path=Path(run.environ.get("MINT_OPA_SHADOW_BUNDLE_PATH", "/bundles/shadow.tar.gz")),
     )
     if not source.opa_url:
         raise ControlError(f"--opa-url 또는 {url_env}이(가) 필요합니다.")
@@ -1270,6 +1274,9 @@ ARGUMENTS: dict[str, list[Any]] = {
     ],
     "policy activate": [
         _a("version", help="정책 판본 식별자"),
+        _a("--policy-mode", choices=["default", "overlay", "replace"], default="default",
+           help="기본 정책, 조직 변경 합성, 조직 정책 전체 교체"),
+        _a("--policy-dir", help="조직 정책 디렉터리"),
         _a("--policy-root", default=os.environ.get("MINT_POLICY_ROOT", "/opt/mint"),
            help="policy/ 디렉터리를 담은 루트(기본: MINT_POLICY_ROOT 또는 /opt/mint)"),
         _a("--opa", default="opa", help="정책 시험에 쓸 opa 실행 파일"),
@@ -1281,6 +1288,9 @@ ARGUMENTS: dict[str, list[Any]] = {
     ],
     "policy shadow": [
         _a("version", help="시험할 정책 판본 식별자(적용 중인 판본과 달라야 한다)"),
+        _a("--policy-mode", choices=["default", "overlay", "replace"], default="default",
+           help="기본 정책, 조직 변경 합성, 조직 정책 전체 교체"),
+        _a("--policy-dir", help="조직 정책 디렉터리"),
         _a("--policy-root", default=os.environ.get("MINT_POLICY_ROOT", "/opt/mint"),
            help="policy/ 디렉터리를 담은 루트(기본: MINT_POLICY_ROOT 또는 /opt/mint)"),
         _a("--opa", default="opa", help="정책 시험에 쓸 opa 실행 파일"),
