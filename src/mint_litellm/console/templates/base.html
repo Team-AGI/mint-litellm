@@ -12,6 +12,7 @@
 <script src="/static/console.js"></script>
 </head>
 <body class="shell" hx-boost="true" hx-headers='{"X-CSRF-Token": "{{ actor.csrf }}"}'>
+<a class="skip-link" href="#main" hx-boost="false">본문으로 건너뛰기</a>
 <header class="topbar">
   <div class="brand-wrap"><button type="button" class="menu-open icon-button" data-sidebar-toggle aria-controls="sidebar" aria-expanded="false" aria-label="메뉴 열기">{{ ui.nav_icon('menu') }}</button><span class="brand"><svg class="logo" role="img" aria-label="MINT"><use href="/static/mint-logo.svg#lockup"/></svg> <span>관리자 콘솔</span></span></div>
   <span class="topbar-actions">
@@ -28,12 +29,13 @@
 <nav id="sidebar" class="sidebar" aria-label="메뉴">
 <div class="sidebar-heading"><span class="sidebar-label">관리자 메뉴</span><button type="button" class="icon-button" data-sidebar-toggle aria-controls="sidebar" aria-expanded="true" aria-label="메뉴 접기">{{ ui.nav_icon('panel') }}</button></div><div class="menu">
 {{ ui.nav(menu_for(actor, badges), path, badges, actor) }}
-{% if litellm_open or (actor.session.key_token or "").startswith("pw:") %}<div class="mobile-account group">
+<div class="mobile-account group">
+<a href="/staff" hx-boost="false" aria-label="직원 화면">{{ ui.nav_icon('/people') }}<span>직원 화면</span></a>
 {% if litellm_open %}<a href="/litellm/open" hx-boost="false" title="LiteLLM 콘솔" aria-label="LiteLLM 콘솔">{{ ui.nav_icon('/servers') }}<span class="nav-text">LiteLLM 콘솔</span></a>{% endif %}
 {% if (actor.session.key_token or "").startswith("pw:") %}<a href="/account/password" title="비밀번호 바꾸기" aria-label="비밀번호 바꾸기">{{ ui.nav_icon('/access') }}<span class="nav-text">비밀번호 바꾸기</span></a>{% endif %}
-</div>{% endif %}
+</div>
 </div></nav>
-<main><div class="page {% block page_class %}{% endblock %}">
+<main id="main" tabindex="-1"><div class="page {% block page_class %}{% endblock %}">
 {% if default_password %}<div class="banner password-warning" role="alert"><span>기본 비밀번호를 쓰고 있습니다. 지금 바꾸십시오.</span><a href="/account/password">비밀번호 바꾸기</a></div>{% endif %}
 {% if notice %}<div class="banner ok" role="status">{{ notice }}</div>{% endif %}
 {% if error %}<div class="banner error" role="alert">{{ error }}</div>{% endif %}

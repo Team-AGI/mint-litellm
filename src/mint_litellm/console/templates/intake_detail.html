@@ -1,7 +1,9 @@
 {% extends "base.html" %}{% import "macros.html" as m %}{% import "_tool_controls.html" as tc %}
 {% block title %}신청 상세 · MINT{% endblock %}
-{% block page_class %}wide{% endblock %}
+{% block page_class %}wide intake-detail{% endblock %}
 {% block body %}
+<a class="back-link" href="/intakes">← 도입 신청 목록</a>
+{% if can(actor, 'intake approve') and i.status in ('passed', 'indeterminate', 'failed') %}<a href="#decision" class="jump-link" hx-boost="false">결정으로 이동</a>{% endif %}
 <h1>{{ server_name }} {{ m.badge(L.DECISION, i.decision) if i.status == 'decided' and i.decision else m.badge(L.INTAKE, i.status) }}</h1>
 {% set withdrawal_source_owner = i.requested_by == actor.ctx.operator.user_id and i.source in ('operator', 'staff', 'endpoint') %}
 {% if withdrawal_source_owner and i.status in ('received','checking','passed','indeterminate','failed') %}
@@ -16,12 +18,17 @@
 {% endif %}
 {% if revision %}<div class="banner" role="status">판 갱신 · 운영 판 {{ m.ident(revision.from_short) }} → 새 판 {{ m.ident(revision.to_short) }} · {{ '상류 감시' if revision.origin == 'watch' else '신청' }}{% if revision.compare_url %} · <a href="{{ revision.compare_url }}" target="_blank" rel="noopener">바뀐 내용</a>{% endif %}</div>{% endif %}
 {% if i.decision == 'withdrawn' %}<div class="effect">철회된 신청입니다. 사유: {{ i.decision_reason }} · 승인이나 사용 권한은 부여되지 않았습니다.</div>{% endif %}
-{% if server_url %}<p>{{ server_url }}</p>{% endif %}<p>MCP 서버 식별자 {{ m.ident(i.server_id) }} <button type="button" class="copy" data-copy="{{ i.server_id }}">복사</button></p>
+<dl class="request-summary">
+  <dt>신청자</dt><dd>{{ requester_name or (i.requested_by | who) }}</dd>
+  <dt>사용 목적</dt><dd>{{ i.purpose | blank }}</dd>
+  {% if server_url %}<dt>주소</dt><dd>{{ server_url }}</dd>{% endif %}
+  <dt>MCP 서버 식별자</dt><dd>{{ m.ident(i.server_id) }} <button type="button" class="copy" data-copy="{{ i.server_id }}">복사</button></dd>
+</dl>
 {% if auth_needed %}<div class="banner" role="status">이 원격 서버는 로그인(OAuth)이나 토큰이 있어야 응답합니다. 인증 없이 승인하면 직원 PC에 도구가 보이지 않습니다. LiteLLM 콘솔의 MCP 서버 설정에서 인증을 등록한 뒤 재검사하십시오. <a class="button" href="/litellm/open" hx-boost="false" target="_blank" rel="noopener">LiteLLM 콘솔 열기</a></div>{% endif %}
 {% if cause %}<div class="banner error" role="alert">원인: {{ cause }}</div>
 {% elif first_run %}<div class="banner" role="status">도구 목록은 승인 뒤 신청자 PC가 처음 실행할 때 확인합니다.{% if i.status != 'decided' %} 지금 결정할 수 있습니다.{% endif %}</div>{% endif %}
 <ol class="steps" aria-label="진행 단계">{% for level, text in progress %}<li class="{{ level }}"><span class="icon" aria-hidden="true">{{ ICONS[level] }}</span>{{ text }}</li>{% endfor %}</ol>
-{% if delivery %}<ol class="steps" aria-label="적용 단계">{% for level, text in delivery %}<li class="{{ level }}"><span class="icon" aria-hidden="true">{{ ICONS[level] }}</span>{{ text }}{% if stuck and loop.index0 == stuck.index %} · {{ stuck.text }}{% if stuck.href %} <a class="button" href="{{ stuck.href }}">대상 바꾸기</a>{% endif %}{% endif %}</li>{% endfor %}</ol>{% endif %}
+{% if delivery %}<h2>적용 단계</h2><ol class="steps" aria-label="적용 단계">{% for level, text in delivery %}<li class="{{ level }}"><span class="icon" aria-hidden="true">{{ ICONS[level] }}</span>{{ text }}{% if stuck and loop.index0 == stuck.index %} · {{ stuck.text }}{% if stuck.href %} <a class="button" href="{{ stuck.href }}">대상 바꾸기</a>{% endif %}{% endif %}</li>{% endfor %}</ol>{% endif %}
 {% if hold %}<div class="effect">두 번째 승인 대기 · 요청자 {{ hold.first_name }} · 만료 {{ hold.expires_at | when }}</div>{% endif %}
 {% if provider_blocked %}<div class="banner error">제공자가 허용되지 않았습니다. <a href="/access?tab=allowlists">제공자 허용</a> 후 {% if i.status == "indeterminate" %}재검사하세요.{% else %}<a href="/intakes/new?server_id={{ i.server_id | urlencode }}">다시 신청</a>하세요.{% endif %}</div>{% endif %}
 {% if inspect.open %}<div class="effect">단말 검사 대기 · 남은 시간 {{ inspect.left }}</div>
@@ -75,6 +82,38 @@
 </div>
 {% if can(actor, 'intake approve') %}
 <aside>
+{% if i.status in ('passed', 'indeterminate', 'failed') %}
+<section class="decision-panel"><h2>결정</h2>
+<form method="post" action="/intakes/{{ i.id }}/decision" class="form" id="decision" tabindex="-1">
+  {{ m.csrf(actor) }}<input type="hidden" name="state_version" value="{{ i.state_version }}">
+  {% set target = decision_form.scope_id if decision_form.scope_id is defined else default_target %}
+  {% set pick = i.source == 'operator' and not target %}
+  {% if revision %}<p class="muted">채택하면: 새 판 {{ revision.to_short }} 적용 · 승인 대상·기한 유지</p>
+  <details{% if error %} open{% endif %}><summary>추가 설정</summary>
+  {% else %}<p class="muted">승인하면: {{ '대상을 고르십시오' if pick else ((decision_form.scope_id or requester_name or target) or '—') }} · {{ (decision_form.valid_days ~ '일') if decision_form.valid_days else '기한 없음' }}</p>
+  <details{% if error or pick %} open{% endif %}><summary>추가 설정</summary>
+  <div class="row">
+    <label>대상 구분<select name="scope_type"><option value="user"{% if decision_form.scope_type == "user" %} selected{% endif %}>사용자</option><option value="key"{% if decision_form.scope_type == "key" %} selected{% endif %}>키</option><option value="team"{% if decision_form.scope_type == "team" %} selected{% endif %}>팀</option></select></label>
+    <label>대상{% if requester_name %} <small class="muted">{{ requester_name }}</small>{% endif %}<input name="scope_id" list="people" placeholder="사람 또는 팀을 고르십시오"{% if pick %} required{% endif %} value="{{ decision_form.scope_id if decision_form.scope_id is defined else default_target }}"></label>
+    <datalist id="people">{% for p in people %}<option value="{{ p.user_id }}">{{ p.email }}</option>{% endfor %}{% for t in teams %}<option value="{{ t.team_id }}">팀 · {{ t.members }}</option>{% endfor %}</datalist>
+    <label>유효 기간(일)<input type="number" name="valid_days" value="{{ decision_form.valid_days if decision_form.valid_days is not none and decision_form.valid_days is defined else '' }}" placeholder="기한 없음" min="1" max="365"></label>
+  </div>
+  {% endif %}
+  {% if pack and pack.ready %}
+  <fieldset><legend>실행 권한 좁히기</legend>
+    <label>네트워크<select name="narrow_network">{% for value, text in pack.network_choices %}<option value="{{ value }}">{{ text }}</option>{% endfor %}</select></label>
+    {% if pack.access %}<input type="hidden" name="narrow_files" value="1">{% for a in pack.access %}<label><input type="checkbox" name="narrow_file_access" value="{{ a.path }}" checked>{{ a.path }} · {{ '읽기·쓰기' if a.mode == 'rw' else '읽기' }}</label>{% endfor %}{% endif %}
+  </fieldset>
+  {% endif %}
+  <label>사유(선택)<textarea name="reason" maxlength="500">{{ decision_form.reason or "" }}</textarea></label>
+  </details>
+  <div class="actions">
+    <button type="submit" name="decision" value="approve" class="primary"{% if provider_blocked %} disabled title="제공자를 먼저 허용하십시오"{% endif %}>{{ '새 판 채택' if revision else '승인' }}</button>
+    <button type="submit" name="decision" value="reject" formnovalidate>거부</button>
+  </div>
+</form>
+</section>
+{% endif %}
 {% if actor.role == 'admin' and i.status == 'received' and not i.requested_by %}
 <h2>신청자 지정</h2>
 {% if can_assign %}
@@ -128,36 +167,7 @@
 {% endif %}
 {% endif %}
 {% if i.status in ('passed', 'indeterminate', 'failed') %}
-<h2>결정</h2>
-<form method="post" action="/intakes/{{ i.id }}/decision" class="form" id="decision">
-  {{ m.csrf(actor) }}<input type="hidden" name="state_version" value="{{ i.state_version }}">
-  {% set target = decision_form.scope_id if decision_form.scope_id is defined else default_target %}
-  {% set pick = i.source == 'operator' and not target %}
-  {% if revision %}<p class="muted">채택하면: 새 판 {{ revision.to_short }} 적용 · 승인 대상·기한 유지</p>
-  <details{% if error %} open{% endif %}><summary>추가 설정</summary>
-  {% else %}<p class="muted">승인하면: {{ '대상을 고르십시오' if pick else ((decision_form.scope_id or requester_name or target) or '—') }} · {{ (decision_form.valid_days ~ '일') if decision_form.valid_days else '기한 없음' }}</p>
-  <details{% if error or pick %} open{% endif %}><summary>추가 설정</summary>
-  <div class="row">
-    <label>대상 구분<select name="scope_type"><option value="user"{% if decision_form.scope_type == "user" %} selected{% endif %}>사용자</option><option value="key"{% if decision_form.scope_type == "key" %} selected{% endif %}>키</option><option value="team"{% if decision_form.scope_type == "team" %} selected{% endif %}>팀</option></select></label>
-    <label>대상{% if requester_name %} <small class="muted">{{ requester_name }}</small>{% endif %}<input name="scope_id" list="people" placeholder="사람 또는 팀을 고르십시오"{% if pick %} required{% endif %} value="{{ decision_form.scope_id if decision_form.scope_id is defined else default_target }}"></label>
-    <datalist id="people">{% for p in people %}<option value="{{ p.user_id }}">{{ p.email }}</option>{% endfor %}{% for t in teams %}<option value="{{ t.team_id }}">팀 · {{ t.members }}</option>{% endfor %}</datalist>
-    <label>유효 기간(일)<input type="number" name="valid_days" value="{{ decision_form.valid_days if decision_form.valid_days is not none and decision_form.valid_days is defined else '' }}" placeholder="기한 없음" min="1" max="365"></label>
-  </div>
-  {% endif %}
-  {% if pack and pack.ready %}
-  <fieldset><legend>실행 권한 좁히기</legend>
-    <label>네트워크<select name="narrow_network">{% for value, text in pack.network_choices %}<option value="{{ value }}">{{ text }}</option>{% endfor %}</select></label>
-    {% if pack.access %}<input type="hidden" name="narrow_files" value="1">{% for a in pack.access %}<label><input type="checkbox" name="narrow_file_access" value="{{ a.path }}" checked>{{ a.path }} · {{ '읽기·쓰기' if a.mode == 'rw' else '읽기' }}</label>{% endfor %}{% endif %}
-  </fieldset>
-  {% endif %}
-  <label>사유(선택)<textarea name="reason" maxlength="500">{{ decision_form.reason or "" }}</textarea></label>
-  </details>
-  <div class="actions">
-    <button type="submit" name="decision" value="approve" class="primary"{% if provider_blocked %} disabled title="제공자를 먼저 허용하십시오"{% endif %}>{{ '새 판 채택' if revision else '승인' }}</button>
-    <button type="submit" name="decision" value="reject">거부</button>
-  </div>
-</form>
-<h2>예외 승인</h2>
+<details class="exception-action"{% if error %} open{% endif %}><summary>예외 승인</summary>
 {% if i.status == 'indeterminate' and not hold %}
 <form method="post" action="/intakes/{{ i.id }}/decision" class="form" id="exception">
   {{ m.csrf(actor) }}<input type="hidden" name="state_version" value="{{ i.state_version }}"><input type="hidden" name="decision" value="except">
@@ -173,6 +183,7 @@
 <button type="button" disabled>예외 승인</button>
 {% if hold %}<p class="muted">두 번째 승인을 기다리고 있습니다.</p>{% else %}<p class="muted">판별 불가일 때만 할 수 있습니다(현재 {{ L.pick(L.INTAKE, i.status) }}).</p>{% endif %}
 {% endif %}
+</details>
 {% endif %}
 {% include "_root_panel.html" ignore missing %}
 </aside>

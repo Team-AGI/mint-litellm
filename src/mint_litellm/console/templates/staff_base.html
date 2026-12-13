@@ -12,6 +12,7 @@
 <script src="/static/console.js"></script>
 </head>
 <body class="shell" hx-boost="true" hx-history="false" hx-headers='{"X-CSRF-Token": "{{ actor.csrf }}"}'>
+<a class="skip-link" href="#main" hx-boost="false">본문으로 건너뛰기</a>
 <header class="topbar">
   <div class="brand-wrap"><button type="button" class="menu-open icon-button" data-sidebar-toggle aria-controls="sidebar" aria-expanded="false" aria-label="메뉴 열기">{{ ui.nav_icon('menu') }}</button><span class="brand"><svg class="logo" role="img" aria-label="MINT"><use href="/static/mint-logo.svg#lockup"/></svg> <span>직원 화면</span></span></div>
   <span class="topbar-actions">
@@ -31,7 +32,7 @@
 {% if (actor.key_token or "").startswith("pw:") %}<a href="/staff/account/password" title="비밀번호 바꾸기" aria-label="비밀번호 바꾸기">{{ ui.nav_icon('/access') }}<span class="nav-text">비밀번호 바꾸기</span></a>{% endif %}
 </div>{% endif %}
 </div></nav>
-<main><div class="page {% block page_class %}{% endblock %}">
+<main id="main" tabindex="-1"><div class="page {% block page_class %}{% endblock %}">
 {% if default_password %}<div class="banner password-warning" role="alert"><span>기본 비밀번호를 쓰고 있습니다. 지금 바꾸십시오.</span><a href="/staff/account/password">비밀번호 바꾸기</a></div>{% endif %}
 {% if notice %}<div class="banner ok" role="status">{{ notice }}</div>{% endif %}
 {% if error %}<div class="banner error" role="alert">{{ error }}</div>{% endif %}

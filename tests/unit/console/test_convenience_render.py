@@ -125,3 +125,31 @@ def test_staff_catalog_and_application_history_have_distinct_tabs():
     assert "/staff/intakes/new" in html
     history = render("staff_servers.html", **context, tab="applications")
     assert "문서 검색" in history and "대기 취소" in history
+
+@pytest.mark.parametrize("template", ["intake_new.html", "staff_intake_new.html"])
+def test_only_a_resolved_request_can_continue_without_an_extra_click(template):
+    form = dict(url="https://github.com/example/docs", server_url="https://github.com/example/docs",
+                request_id="request", purpose="문서 검색")
+    initial = render(template, f=form)
+    assert 'name="purpose"' in initial and 'name="command"' not in initial
+    form.update(step="submit", name="docs", commit="a" * 40, command="example")
+    assert "data-intake-resolved" in render(template, f=form)
+    assert "data-intake-resolved" not in render(template, f=form, error="처리 오류")
+    assert "data-intake-resolved" not in render(template, f={**form, "command": ""})
+
+
+def test_staff_decision_keeps_private_notes_out_of_the_result():
+    item = dict(id="req", server_name="문서", status="decided", decision="rejected",
+                purpose="검색", allowed_resources=[], created_at=None, decided_at=None)
+    html = render("staff_intake_detail.html", i=item, decision_reason="internal note")
+    assert "internal note" not in html and "재검토가 필요하면" in html
+
+
+def test_keyboard_stage_filters_keep_the_source_and_current_stage():
+    funnel = dict(labels=["접수", "결정"], values=[2, 1],
+                  links=["/intakes?status=received", "/intakes?status=decided"])
+    html = render("intakes.html", funnel=funnel, total=3, waiting=2, stalled=0,
+                  source="staff", sources=[], kind="", wanted="received", rows=[])
+    assert 'href="/intakes?status=received&amp;source=staff" aria-current="page"' in html
+    assert 'href="/intakes?status=decided&amp;source=staff"' in html
+    assert 'href="/intakes?status=stalled&amp;source=staff"' in html
