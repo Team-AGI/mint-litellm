@@ -29,5 +29,5 @@
 </tr>{% endfor %}
 </tbody></table>
 {% elif wanted or source or kind %}{{ m.empty('조건에 맞는 신청이 없습니다', '/intakes', '조건 지우기') }}
-{% else %}{{ m.empty('조건에 맞는 신청이 없습니다', '/servers', 'MCP 서버 보기') }}{% endif %}
+{% else %}{{ m.empty('아직 접수된 도입 신청이 없습니다', '/servers', 'MCP 서버 보기') }}{% endif %}
 {% endblock %}

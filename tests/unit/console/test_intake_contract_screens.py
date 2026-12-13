@@ -138,7 +138,7 @@ def test_the_intake_list_shows_the_oldest_first_with_korean_names(world):
 
 def test_an_empty_intake_list_has_one_next_action(world):
     html = world.session_client("viewer").get("/intakes").text
-    assert "조건에 맞는 신청이 없습니다" in html and html.count('class="empty"') == 1
+    assert "아직 접수된 도입 신청이 없습니다" in html and html.count('class="empty"') == 1
 
 
 def test_the_detail_shows_eight_checks_risk_grade_and_the_evidence_expiry(world):

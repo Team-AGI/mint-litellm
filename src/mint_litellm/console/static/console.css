@@ -6,6 +6,7 @@
   --hover: #f3f4f6;
   --text: #1b2536;
   --muted: #4a5568;
+  --placeholder: #606d7f;
   --accent: #075d56;
   --accent-soft: #e4f4f0;
   --brand: #006c61;
@@ -492,7 +493,7 @@ tr:focus-within td { background-color: var(--accent-soft); }
 .intake-detail { overflow-wrap: anywhere; }
 .intake-detail .jump-link { margin-left: 16px; text-decoration: underline; }
 #decision:focus { outline: 2px solid var(--accent); outline-offset: 6px; }
-input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
+input::placeholder, textarea::placeholder { color: var(--placeholder); opacity: 1; }
 .intake-detail .effect, .intake-detail .steps, .intake-detail .exception-action { margin-block: var(--gap); }
 .intake-detail .steps li { padding: 10px 8px; border-radius: 4px; background: var(--bg); word-break: keep-all; }
 .intake-detail .steps li.wait { color: var(--wait); background: var(--wait-soft); }

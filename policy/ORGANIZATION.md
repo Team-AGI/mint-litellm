@@ -10,21 +10,41 @@
 
 조직 폴더 안의 `bundle/mint/` 아래에 Rego 규칙을 둡니다. 정책 진입점 `data.mint.decision`은 판정, 정책 ID, 의무, 관측 여부, 누락 입력, 번들 메타데이터를 [플러그인의 판정 계약](../src/mint_litellm/plugin/policy/opa_client.py)에 맞춰 반환합니다. `data.mint.context`는 번들 메타데이터와 비밀 표지를 제공합니다. `bundle/mint/data/data.json`에 업무 시간, 비밀·설명 표지, 위험 등급표를 둡니다. 판본과 해시는 번들 빌더가 생성하며 정책은 `data.mint.meta`에서 값을 가져옵니다. 원하는 판정 사례는 `tests/`에 Rego 테스트로 둡니다.
 
-저장소 루트에서 업무 시간을 바꾸는 예제를 복사합니다. 명령줄 컨테이너는 `deploy/policy-overrides/`를 읽기 전용으로 마운트합니다.
+아래 예제는 각각 저장소 루트에서 실행합니다. 명령줄 컨테이너는 호스트의 `deploy/policy-overrides/`를 `/policy-overrides/`에 읽기 전용으로 마운트합니다.
+
+### 업무 시간만 변경하기
+
+`overlay` 예제를 새 폴더에 복사한 뒤 기본 정책과 합쳐 적용합니다.
 
 ```sh
 mkdir -p deploy/policy-overrides
-cp -R examples/policy/overlay deploy/policy-overrides/organization
-cd deploy
-./mint.sh cli policy activate organization-v1 --policy-mode overlay --policy-dir /policy-overrides/organization
+mkdir deploy/policy-overrides/organization &&
+  cp -R examples/policy/overlay/. deploy/policy-overrides/organization/ &&
+  ./deploy/mint.sh cli policy activate organization-v1 --policy-mode overlay --policy-dir /policy-overrides/organization
 ```
 
-전체 교체는 [전체 교체 예제](../examples/policy/replace)의 폴더 구조를 사용합니다. 예제 규칙은 조직 정책의 입력·출력 골격으로, 승인 정보가 있는 호출에만 허용을 냅니다.
+### 정책 전체 교체하기
+
+[전체 교체 예제](../examples/policy/replace)의 규칙, 데이터, 카탈로그와 테스트를 새 폴더에 복사한 뒤 적용합니다. 이 예제는 승인 정보가 있는 호출만 허용합니다.
 
 ```sh
-./mint.sh cli policy activate organization-v2 --policy-mode replace --policy-dir /policy-overrides/replacement
-./mint.sh cli policy activate mint-default-v3
+mkdir -p deploy/policy-overrides
+mkdir deploy/policy-overrides/replacement &&
+  cp -R examples/policy/replace/. deploy/policy-overrides/replacement/ &&
+  ./deploy/mint.sh cli policy activate organization-v2 --policy-mode replace --policy-dir /policy-overrides/replacement
 ```
+
+이미 조직 폴더가 있으면 복사를 생략하고 `./deploy/mint.sh`로 시작하는 명령에서 경로와 판본을 지정합니다.
+
+### 기본 정책으로 돌아가기
+
+배포판의 기본 정책을 다시 적용할 때만 다음 명령을 실행합니다.
+
+```sh
+./deploy/mint.sh cli policy activate mint-default-v3
+```
+
+### 검증 및 적용 결과 확인하기
 
 기존 시험용 엔진을 사용한다면 `policy shadow`에 같은 모드와 경로를 지정합니다. 시험 판본은 콘솔의 기존 적용 기능이나 `policy activate <판본>`으로 적용할 수 있습니다.
 

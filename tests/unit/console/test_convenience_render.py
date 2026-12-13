@@ -37,6 +37,18 @@ def test_admin_form_has_no_registry_selector():
     form = html.split('action="/intakes"')[1].split("</form>")[0]
     assert 'name="server_url"' in form and 'name="purpose"' in form
     assert "<select" not in form and 'name="server_id"' not in form
+    assert "도입 신청 목록에서 자동 검사 결과" in form and "관리자에게 심사를 요청" not in form
+
+
+def test_empty_intakes_distinguish_no_requests_from_no_matches():
+    data = dict(rows=[], total=0, sources=[], source="", kind="", revision_count=0)
+    empty = render("intakes.html", **data, wanted="")
+    assert "아직 접수된 도입 신청이 없습니다" in empty and "조건 지우기" not in empty
+    assert 'href="/intakes/new"' in empty
+    for key, value in (("wanted", "stalled"), ("source", "staff"), ("kind", "revision")):
+        filtered = render("intakes.html", **{**data, key: value})
+        assert "조건에 맞는 신청이 없습니다" in filtered and "조건 지우기" in filtered
+        assert "아직 접수된 도입 신청이 없습니다" not in filtered
 
 
 @pytest.mark.parametrize("existing", [True, False])
@@ -132,6 +144,9 @@ def test_only_a_resolved_request_can_continue_without_an_extra_click(template):
                 request_id="request", purpose="문서 검색")
     initial = render(template, f=form)
     assert 'name="purpose"' in initial and 'name="command"' not in initial
+    assert initial.count('placeholder="예) ') == 2
+    if template == "staff_intake_new.html":
+        assert "관리자에게 심사를 요청" in initial
     form.update(step="submit", name="docs", commit="a" * 40, command="example")
     assert "data-intake-resolved" in render(template, f=form)
     assert "data-intake-resolved" not in render(template, f=form, error="처리 오류")
