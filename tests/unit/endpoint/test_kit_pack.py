@@ -663,6 +663,19 @@ def test_color_screen_keeps_cell_width_and_marks_status():
     assert any("\x1b[7m" in line for line in lines)
 
 
+@pytest.mark.parametrize("tab", range(4))
+def test_narrow_screen_fits_and_keeps_the_active_tab(tab):
+    lines = kit_module.render_screen(model(connected=False), ui(tab=tab), 36, 11, color=False)
+    assert len(lines) == 11 and all(kit_module.cell_width(line) <= 36 for line in lines)
+    assert f"[{tab + 1}" in lines[1]
+
+
+def test_error_and_warning_use_bright_terminal_colors():
+    lines = kit_module.screen_box("상태", ["연결 실패", "승인 대기"], 40, color=True)
+    assert "\x1b[91m연결 실패" in lines[1]
+    assert "\x1b[93m승인 대기" in lines[2]
+
+
 def test_the_screen_shows_local_facts_when_the_gateway_is_unreachable():
     lines = kit_module.render_screen(model(connected=False, key="unknown"), ui(), 80, 24)
     assert "게이트웨이에 닿지 못함" in lines[0] and any("관리형" in line for line in lines)

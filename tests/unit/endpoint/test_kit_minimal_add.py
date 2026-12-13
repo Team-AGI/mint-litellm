@@ -244,10 +244,10 @@ def test_new_request_is_a_three_step_screen_that_previews_then_submits_and_esc_c
     typed = [*"https://mcp.example.com/mcp", "enter", *"문서", "enter", "esc"]
     assert "취소" in kit_module.intake_screen(model, gateway, tmp_path, keys(typed), out)
     assert gateway.sent == []  # Esc는 보내지 않는다
-    typed = [*"https://mcp.example.com/mcp", "enter", *"문서", "enter", "enter", "x"]
+    typed = [*"https://mcp.example.com/query", "enter", *"faq 문서", "enter", "enter", "x"]
     assert "신청 번호" in kit_module.intake_screen(model, gateway, tmp_path, keys(typed), out)
-    assert gateway.sent[0]["url"] == "https://mcp.example.com/mcp"
-    assert gateway.sent[0]["purpose"] == "문서"
+    assert gateway.sent[0]["url"] == "https://mcp.example.com/query"
+    assert gateway.sent[0]["purpose"] == "faq 문서"
     bad = [*"http://a.example.com/x", "enter", *"p", "enter", "esc"]  # 잘못된 주소
     kit_module.intake_screen(model, gateway, tmp_path, keys(bad), out)
     assert "https" in out.getvalue() and len(gateway.sent) == 1
@@ -263,6 +263,19 @@ def test_a_long_error_is_wrapped_inside_the_box_not_cut():
     assert all(kit_module.cell_width(line) <= 60 for line in screen)
     text = "".join(line.strip("│ ") for line in screen)
     assert "실행이름`으로" in text and "신청하십시오" in text
+
+
+def test_compact_intake_keeps_purpose_and_validation_visible():
+    model = {"connected": True, "servers": [], "intakes": [], "found": []}
+    form = {"step": 1, "focus": 1, "values": ["https://docs.example.invalid/" + "x" * 90, "문서 검색"],
+            "error": "목적을 적으십시오", "ok": False, "preview": [], "result": [], "request_id": RID}
+    lines = kit_module.render_intake(model, form, 40, 12)
+    assert len(lines) == 12 and all(kit_module.cell_width(line) <= 40 for line in lines)
+    assert all(any(text in line for line in lines) for text in ("문서 검색", "목적을 적으십시오", "Esc"))
+
+    form.update(step=2, preview=[("종류", "원격"), ("주소", form["values"][0]), ("목적", "문서 검색")], error="")
+    lines = kit_module.render_intake(model, form, 40, 12)
+    assert all(any(text in line for line in lines) for text in ("docs.example.invalid", "문서 검색", "제출"))
 
 
 def test_options_after_the_name_still_let_the_command_follow_double_dash():

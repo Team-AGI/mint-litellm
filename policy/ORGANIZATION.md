@@ -25,7 +25,7 @@ mkdir deploy/policy-overrides/organization &&
 
 ### 정책 전체 교체하기
 
-[전체 교체 예제](../examples/policy/replace)의 규칙, 데이터, 카탈로그와 테스트를 새 폴더에 복사한 뒤 적용합니다. 이 예제는 승인 정보가 있는 호출만 허용합니다.
+[전체 교체 골격](../examples/policy/replace)의 규칙, 데이터, 카탈로그와 테스트를 새 폴더에 복사합니다. 이 예제의 판정은 조직용 규칙 `ORG-001` 하나로 승인 정보가 있는 호출만 허용합니다. 조직의 허용·차단 조건과 카탈로그를 채운 뒤 적용합니다. 신원 확인, 도입 승인·철회, 계약 대조, 단말 실행 통제는 계속 제품이 처리합니다.
 
 ```sh
 mkdir -p deploy/policy-overrides

@@ -801,16 +801,12 @@ def alert_acknowledge(alert_id: str, request: Request, actor: Actor = Depends(pa
 # --- 정책 -----------------------------------------------------------------------------------
 
 
-def policy_names(actor: Actor) -> dict[str, str]:
-    """정책 식별자 -> 운영자가 읽는 이름(정책 목록의 규칙 설명)."""
-    catalog = audit_report.active_catalog(actor) or {}
-    return {r["id"]: r["description"] for r in catalog.get("rules", []) if r.get("description")}
-
-
 def policy_page(request: Request, actor: Actor, error=None, status=200):
     name = range_name(request.query_params.get("range", ""))
     hours = dashboard_reads.hours_of(name)
     shadow = reads.policy_shadow(actor.conn, actor.instance)
+    active = audit_report.active_policy(actor)
+    rules = (active["catalog"] or {}).get("rules", [])
     setting = reads.settings(actor.conn, actor.instance)
     totals = dashboard_reads.decision_totals(actor.conn, actor.instance, hours)
     ceiling = actor.config.control.mode_ceiling.value
@@ -847,6 +843,8 @@ def policy_page(request: Request, actor: Actor, error=None, status=200):
             ),
         ]
     ctx = {
+        "active_policy": active,
+        "active_rules": rules,
         "versions": reads.policy_versions(actor.conn, actor.instance),
         "shadow": shadow,
         "shadow_day": shadow and f"{shadow['set_at'].astimezone(actor.config.zone):%Y-%m-%d}",
@@ -859,7 +857,7 @@ def policy_page(request: Request, actor: Actor, error=None, status=200):
         "cards": cards,
         "tiles": tiles,
         "effect": dashboard_reads.policy_effect(actor.conn, actor.instance, hours),
-        "names": policy_names(actor),
+        "names": {r["id"]: r["description"] for r in rules if r.get("description")},
     }
     return render(request, "policy.html", ctx, actor=actor, status=status)
 

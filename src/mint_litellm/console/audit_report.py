@@ -6,6 +6,7 @@
 """
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -72,39 +73,54 @@ def resolve_period(
     )
 
 
-def active_catalog(actor) -> dict[str, Any] | None:
+def active_policy(actor) -> dict[str, Any]:
+    """등록된 활성 판본과 운영 OPA가 읽는 파일을 대조해 화면에 필요한 정보만 반환한다."""
     source = actor.config.policy_source
-    if source is None:
-        return load_catalog(None)
     active = fetchone(
         actor.conn, "SELECT id, bundle_sha256, catalog_sha256 FROM mint.policy_versions "
         "WHERE instance_id = %s AND status = 'active'", (actor.instance,),
     )
     if active is None:
-        return load_catalog(source.root)
-    path = source.bundle_path
-    for candidate in (path, path.with_name(path.name + ".previous")):
-        try:
-            loaded = policy_bundle.read_prepared_bundle(
-                candidate, active["id"], active["bundle_sha256"], active["catalog_sha256"]
-            )
-            if loaded:
-                if policy_bundle.is_organization_bundle(loaded):
-                    return policy_bundle.organization_catalog(loaded)
-                return load_catalog(source.root)
-        except (OSError, ValueError, KeyError):
-            continue
-    return None
+        return {"state": "none", "mode": None, "catalog": None}
+    view = {"state": "unverified", "mode": None, "catalog": None,
+            "id": active["id"], "bundle_sha256": active["bundle_sha256"]}
+    if source is None:
+        return view
+    try:
+        loaded = policy_bundle.read_prepared_bundle(
+            source.bundle_path, active["id"], active["bundle_sha256"], active["catalog_sha256"]
+        )
+        mode = policy_bundle.bundle_mode(loaded) if loaded else None
+        if mode is None:
+            return view
+        view.update(state="match", mode=mode)
+        catalog = (load_catalog(source.root, active["catalog_sha256"]) if mode == "default"
+                   else policy_bundle.organization_catalog(loaded))
+        if isinstance(catalog, dict):
+            view["catalog"] = catalog
+    except (OSError, ValueError, KeyError):
+        pass
+    return view
 
 
-def load_catalog(root: Path | None) -> dict[str, Any] | None:
+def active_catalog(actor) -> dict[str, Any] | None:
+    view = active_policy(actor)
+    if view["state"] == "none":
+        source = actor.config.policy_source
+        return load_catalog(source.root if source else None)
+    return view["catalog"]
+
+
+def load_catalog(root: Path | None, expected_sha256: str | None = None) -> dict[str, Any] | None:
     for path in (
         *([root / "policy" / "catalog.json"] if root else []),
         Path(os.environ.get("MINT_POLICY_ROOT") or "/opt/mint") / "policy" / "catalog.json",
         _REPO_CATALOG,
     ):
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            raw = path.read_bytes()
+            if expected_sha256 is None or hashlib.sha256(raw).hexdigest() == expected_sha256:
+                return json.loads(raw)
         except (OSError, ValueError):
             continue
     return None

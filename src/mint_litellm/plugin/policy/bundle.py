@@ -546,13 +546,22 @@ def read_prepared_bundle(
     return PreparedBundle(version, digest, catalog_sha256, archive)
 
 
-def is_organization_bundle(bundle: PreparedBundle) -> bool:
+def bundle_mode(bundle: PreparedBundle) -> str | None:
     with tarfile.open(fileobj=io.BytesIO(bundle.archive), mode="r:gz") as archive:
         try:
             data = json.load(archive.extractfile(DATA_FILE))
         except KeyError:
-            return False
-    return isinstance(data, dict) and data.get(ORGANIZATION_MODE) in ("overlay", "replace")
+            return None
+    if not isinstance(data, dict):
+        return None
+    if ORGANIZATION_MODE not in data:
+        return "default"
+    mode = data[ORGANIZATION_MODE]
+    return mode if mode in ("overlay", "replace") else None
+
+
+def is_organization_bundle(bundle: PreparedBundle) -> bool:
+    return bundle_mode(bundle) in ("overlay", "replace")
 
 
 def organization_catalog(bundle: PreparedBundle) -> dict | None:
