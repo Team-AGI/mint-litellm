@@ -549,7 +549,9 @@ def _policy_source(run: Run, url_env: str = "MINT_OPA_URL") -> policy_versions.P
         timeout_seconds=a.timeout,
         organization_mode=getattr(a, "policy_mode", "default"),
         organization_dir=Path(organization_dir) if organization_dir else None,
-        shadow_bundle_path=Path(run.environ.get("MINT_OPA_SHADOW_BUNDLE_PATH", "/bundles/shadow.tar.gz")),
+        shadow_bundle_path=Path(
+            run.environ.get("MINT_OPA_SHADOW_BUNDLE_PATH", "/bundles/shadow.tar.gz")
+        ),
     )
     if not source.opa_url:
         raise ControlError(f"--opa-url 또는 {url_env}이(가) 필요합니다.")

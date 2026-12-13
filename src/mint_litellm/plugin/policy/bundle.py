@@ -303,7 +303,8 @@ def _validate_organization_data(data: dict) -> None:
             risk.get("high_risk_from", "high") not in grades):
         raise ValueError("invalid risk grades")
     if (not isinstance(irreversible, list) or
-            any(type(action) is not str or action not in risk["action"] for action in irreversible)):
+            any(type(action) is not str or action not in risk["action"]
+                for action in irreversible)):
         raise ValueError("invalid irreversible actions")
 
 
@@ -348,7 +349,9 @@ def _validate_organization_bundle(
     decision, context = json.loads(probe.stdout)["result"][0]["expressions"][0]["value"]
     output = PolicyOutput.model_validate(decision)
     if (output.policy_version_id != policy_version_id or output.bundle_sha256 != bundle_sha256
-            or normalize_policy_output(output.decision, output.policy_ids, output.obligations).failure):
+            or normalize_policy_output(
+                output.decision, output.policy_ids, output.obligations
+            ).failure):
         raise ValueError("invalid organization decision contract")
     if context.get("bundle") != meta or context.get("secret_markers") != json.loads(
         contents[DATA_FILE]
@@ -388,7 +391,9 @@ def prepare_bundle(
     if organization_dir is None:
         catalog = (root / "policy" / "catalog.json").read_bytes()
     else:
-        source, catalog, tests = _organization_bundle(root, organization_mode, organization_dir, source)
+        source, catalog, tests = _organization_bundle(
+            root, organization_mode, organization_dir, source
+        )
         contents = sorted(source.items())
     if {name for name in source if name.endswith(".json")} != {DATA_FILE}:
         raise ValueError("invalid bundle data files")

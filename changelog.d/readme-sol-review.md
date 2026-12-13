@@ -1,1 +1,0 @@
-- 직원 화면 「내 단말」의 한 줄 설치 제목을 「Linux · macOS」에서 「Linux」로 고쳤다. 비 Windows 설치 코드는 Linux 묶음(bubblewrap·systemd)을 받는다.

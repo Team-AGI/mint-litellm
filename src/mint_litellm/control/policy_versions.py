@@ -75,7 +75,9 @@ def activate(
                 source.shadow_bundle_path, version_id, row["bundle_sha256"], row["catalog_sha256"],
             )
             if bundle is None:
-                raise ControlError("검증된 시험 판본 번들을 찾을 수 없습니다. 시험 판본을 다시 올리십시오.")
+                raise ControlError(
+                    "검증된 시험 판본 번들을 찾을 수 없습니다. 시험 판본을 다시 올리십시오."
+                )
     if bundle is None:
         bundle = _prepare(source, version_id)
 

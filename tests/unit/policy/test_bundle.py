@@ -149,7 +149,9 @@ def test_organization_modes_publish_only_the_checked_content(tmp_path, monkeypat
     assert read_prepared_bundle(
         target, prepared.policy_version_id, prepared.bundle_sha256, prepared.catalog_sha256
     ) == prepared
-    assert read_prepared_bundle(target, "other", prepared.bundle_sha256, prepared.catalog_sha256) is None
+    assert read_prepared_bundle(
+        target, "other", prepared.bundle_sha256, prepared.catalog_sha256
+    ) is None
     assert is_organization_bundle(prepared)
 
 

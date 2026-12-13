@@ -1,1 +1,0 @@
-- Windows에서 로컬 npm 서버가 격리 안에서 「Access is denied.」로 끝나던 것을 고쳤습니다. npx 배치 파일 대신 node.exe로 바로 실행하고, 관리형 보고기가 Node 폴더 읽기와 상위 폴더 속성 읽기를 격리에 열어 줍니다.
