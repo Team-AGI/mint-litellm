@@ -14,10 +14,12 @@ from mint_litellm.plugin.policy.bundle import (
     canonical_json,
     is_organization_bundle,
     keep_active_bundle,
+    organization_catalog,
     parse_data_json,
     prepare_bundle,
     publish_bundle,
     read_prepared_bundle,
+    recheck_organization,
     restore_bundle,
 )
 
@@ -153,6 +155,15 @@ def test_organization_modes_publish_only_the_checked_content(tmp_path, monkeypat
         target, "other", prepared.bundle_sha256, prepared.catalog_sha256
     ) is None
     assert is_organization_bundle(prepared)
+    expected = path if mode == "replace" else ROOT / "policy"
+    assert organization_catalog(prepared) == json.loads(
+        (expected / "catalog.json").read_text(encoding="utf-8")
+    )
+    assert not recheck_organization(prepared, ROOT, "opa")
+    if mode == "overlay":
+        shutil.copytree(ROOT / "policy", tmp_path / "policy")
+        (tmp_path / "policy/bundle/mint/added.rego").write_text("package mint.added")
+        assert recheck_organization(prepared, tmp_path, "opa")
 
 
 def test_bad_organization_data_fails_before_opa_or_publication(monkeypatch, tmp_path):

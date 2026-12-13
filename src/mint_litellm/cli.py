@@ -550,7 +550,8 @@ def _policy_source(run: Run, url_env: str = "MINT_OPA_URL") -> policy_versions.P
         organization_mode=getattr(a, "policy_mode", "default"),
         organization_dir=Path(organization_dir) if organization_dir else None,
         shadow_bundle_path=Path(
-            run.environ.get("MINT_OPA_SHADOW_BUNDLE_PATH", "/bundles/shadow.tar.gz")
+            getattr(a, "shadow_bundle_path", None)
+            or run.environ.get("MINT_OPA_SHADOW_BUNDLE_PATH", "/bundles/shadow.tar.gz")
         ),
     )
     if not source.opa_url:
@@ -1276,6 +1277,7 @@ ARGUMENTS: dict[str, list[Any]] = {
     ],
     "policy activate": [
         _a("version", help="정책 판본 식별자"),
+        _a("--shadow-bundle-path", help="검증된 시험 번들의 별도 경로"),
         _a("--policy-mode", choices=["default", "overlay", "replace"], default="default",
            help="기본 정책, 조직 변경 합성, 조직 정책 전체 교체"),
         _a("--policy-dir", help="조직 정책 디렉터리"),

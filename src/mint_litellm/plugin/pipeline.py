@@ -1102,6 +1102,8 @@ async def policy_stage(
         return stopped(StageResult.stop(Reason.DEPENDENCY_FAILURE), Dependency.OPA)
     if evaluation.failure is not None:
         # 엔진이 쓸 수 없는 응답을 준 경우도 장애로 본다. 의무 미지원만 정책의 뜻이다.
+        if evaluation.failure.reason_code == Reason.SCHEMA_ERROR:
+            log.warning("정책 응답 형식 오류 (판본 %s)", version.id)
         unsupported = evaluation.failure.reason_code == Reason.UNSUPPORTED
         return stopped(evaluation.failure, None if unsupported else Dependency.OPA)
     output = evaluation.output
@@ -1121,6 +1123,7 @@ async def policy_stage(
         # 정책 출력의 결정·의무 형식이 깨진 경우는 엔진 장애와 같이 내장 검사만으로 판정한다.
         # 엔진이 의무를 지원하지 못한다고 답한 경우(UNSUPPORTED)만 정책의 뜻으로 막는다.
         if normalized.failure.reason_code == Reason.SCHEMA_ERROR:
+            log.warning("정책 판정 또는 의무 형식 오류 (판본 %s)", version.id)
             return stopped(normalized.failure, Dependency.OPA)
         return PolicyStageResult(
             [(stage, normalized.failure)],
