@@ -34,14 +34,27 @@ def parse_address(raw):
     return address, parts, port
 
 
-def cli_prefix():
-    executable = shutil.which("mint")
+def executable_prefix(command):
+    executable = shutil.which(command)
     if not executable:
-        raise ValueError("설치된 직원용 mint CLI를 찾을 수 없습니다.")
+        raise ValueError(CLI_UNAVAILABLE)
     path = Path(executable).absolute()
     if os.name == "nt" and path.suffix.lower() in (".cmd", ".bat"):
         return windows_prefix(path)
     return [str(path)]
+
+
+def cli_prefix(explicit):
+    for command in ((explicit,) if explicit else ("mint", "mint-litellm")):
+        try:
+            prefix = executable_prefix(command)
+            add = call(prefix, ["server", "add", "--help"])
+            listing = call(prefix, ["request", "list", "--help"])
+        except ValueError:
+            continue
+        if all(flag in add for flag in ("--purpose", "--yes", "--json")) and "--fields" in listing and "--json" in listing:
+            return prefix
+    raise ValueError(CLI_UNAVAILABLE)
 
 
 def call(prefix, args, write=False):
@@ -54,6 +67,8 @@ def call(prefix, args, write=False):
     except (OSError, subprocess.TimeoutExpired):
         raise ValueError(UNCONFIRMED if write else LIST_UNAVAILABLE) from None
     if result.returncode:
+        if write and "같은 서버가 진행 중이거나 이미 승인되었습니다" in result.stderr:
+            raise ValueError("같은 이름의 서버가 진행 중이거나 등록돼 있습니다. 직원 콘솔에서 주소와 상태를 확인하세요.")
         raise ValueError(UNCONFIRMED if write else LIST_UNAVAILABLE)
     return result.stdout.strip()
 
@@ -91,7 +106,8 @@ def validated_purpose(raw):
 
 ADDRESS_LIMIT = 2048
 MIN_PURPOSE, MAX_PURPOSE = 1, 256
-LIST_UNAVAILABLE = "MFL 직원용 mint에서 신청 내역을 확인하지 못했습니다. PC 연결과 명령을 확인하세요."
+CLI_UNAVAILABLE = "MFL 직원용 CLI를 찾을 수 없습니다. 설치 명령 이름이나 경로를 --cli로 지정하세요."
+LIST_UNAVAILABLE = "MFL 직원용 CLI에서 신청 내역을 확인하지 못했습니다. 직원 PC 연결을 확인하세요."
 UNCONFIRMED = "신청 접수 여부를 확인하지 못했습니다. 다시 제출하기 전에 상태를 조회하세요."
 FIELDS = ("id", "server_id", "state", "stage", "created_at")
 CODE_HOSTS = ("github.com", "gitlab.com", "bitbucket.org", "codeberg.org")
@@ -160,6 +176,7 @@ def submit_request(prefix, address, purpose):
 
 def main():
     parser = argparse.ArgumentParser(description="MINT for LiteLLM 직원 도입 신청")
+    parser.add_argument("--cli", help="MFL 직원용 CLI 이름 또는 실행 파일 경로")
     modes = parser.add_subparsers(dest="action", required=True)
     submit = modes.add_parser("submit")
     submit.add_argument("--address", required=True)
@@ -172,17 +189,17 @@ def main():
     try:
         name = target_name(args.address) if args.address is not None else None
         purpose = validated_purpose(args.purpose) if args.action == "submit" else None
-        prefix = cli_prefix()
-        if getattr(args, "id", None) is not None:
+        prefix = cli_prefix(args.cli)
+        if args.action == "submit":
+            # The gateway matches the URL and identity. The CLI list only contains server names.
+            report = {"request": submit_request(prefix, args.address.strip(), purpose)}
+        elif args.id is not None:
             report = {"request": show_request(prefix, args.id)}
         else:
             rows = list_requests(prefix, name)
             report = {"requests": rows}
-            if args.action == "submit":
-                active = [row for row in rows if row.get("stage") not in
-                          ("ended", "failed", "rejected", "withdrawn")]
-                report = ({"state": "같은 이름의 기존 신청", "requests": active} if active else
-                          {"request": submit_request(prefix, args.address.strip(), purpose)})
+            if name is not None:
+                report.update(matched_by="서버 이름", server_id=name)
         print(json.dumps(report, ensure_ascii=False))
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
