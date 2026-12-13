@@ -81,7 +81,8 @@ def reason_of(row: dict[str, Any]) -> str | None:
         return REASON_INSPECT
     if stage in ("indeterminate", "failed", "rejected") and code:
         return REASON.get(code, UNKNOWN)
-    if stage in ("approved", "rejected", "withdrawn"):
+    # 신청자 본인의 철회 사유 외에는 심사자가 작성한 메모를 직원 응답에 넣지 않는다.
+    if stage == "withdrawn":
         return row.get("reason") or None
     return UNKNOWN if stage in ("indeterminate", "failed") else None
 

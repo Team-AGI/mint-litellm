@@ -773,7 +773,7 @@ cmd_restore() (
 UPGRADE_STEPS=(
     "새 이미지를 빌드합니다|upgrade_build"
     "데이터베이스를 띄워 확인합니다|upgrade_postgres"
-    "백업을 만듭니다|upgrade_backup"
+    "백업을 만들고 활성 정책을 검증합니다|upgrade_backup"
     "litellm·worker·console을 멈춥니다|upgrade_stop"
     "마이그레이션을 적용하고 LiteLLM 설정의 빠진 기본값을 채웁니다(제어 평면 먼저)|upgrade_migrate"
     "정책 카탈로그가 바뀌었으면 새 판본으로 활성화합니다|upgrade_policy"
@@ -795,7 +795,12 @@ start_scanner() {
         || echo "경고: 소스 검사기를 시작하지 못했습니다. 신청의 코드·비밀 검사가 판별 불가로 남습니다." >&2
 }
 upgrade_postgres() { "${COMPOSE[@]}" up -d --wait postgres; }
-upgrade_backup() { cmd_backup; }
+upgrade_backup() {
+    cmd_backup
+    # 새 이미지에서 이전 판본의 호환성을 읽기 전용으로 확인한다. 중지 전에 실패해야 한다.
+    "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint python control \
+        -c 'from mint_litellm.cli_upgrade import preflight_policy; preflight_policy()' < /dev/null
+}
 upgrade_stop() {
     # 이전 판본이 루트로 쓰는 중에 소유자를 바꾸면 그 사이에 만든 파일이 루트로 남는다.
     UPGRADE_STOPPED=1

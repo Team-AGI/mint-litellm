@@ -109,6 +109,28 @@ def test_me_lists_scope_and_recent_intakes_for_the_calling_key(tmp_path, scope):
     assert client.get(ME, headers=HEADERS).json()["remote_servers"] == []
 
 
+def test_staff_response_separates_review_notes_and_withdrawal_reason(tmp_path, scope, monkeypatch):
+    async def decisions(self, instance_id, key_token):
+        return [
+            {"id": UUID(int=i), "server_id": "demo", "status": "decided",
+             "decision": decision, "reason": reason, "created_at": UNTIL}
+            for i, (decision, reason) in enumerate([
+                ("approved", "심사 메모"), ("exception", "심사 메모"),
+                ("rejected", "심사 메모"), ("withdrawn", "본인 사유"),
+                ("rejected", "check_failed:exec_shape:NAME_INVALID"),
+            ])
+        ]
+
+    monkeypatch.setattr(FakeDatabase, "endpoint_my_intakes", decisions)
+    client, _ = build(tmp_path)
+    response = client.get(ME, headers=KEY_HEADER)
+    assert response.status_code == 200
+    assert "심사 메모" not in json.dumps(response.json(), ensure_ascii=False)
+    assert [i["reason"] for i in response.json()["intakes"]] == [
+        None, None, None, "본인 사유", "패키지 이름 형식이 맞지 않습니다",
+    ]
+
+
 def test_me_still_answers_when_the_remote_approvals_cannot_be_read(tmp_path, scope):
     scope["remote_raise"] = RuntimeError("down")
     client, _ = build(tmp_path)
