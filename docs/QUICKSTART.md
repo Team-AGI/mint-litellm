@@ -64,6 +64,6 @@ cp -R ../examples/policy/overlay policy-overrides/organization
 
 `./mint.sh backup`은 MINT·LiteLLM 데이터베이스, 활성 정책 번들, LiteLLM 설정을 보관합니다. `.env`와 `MINT_SECRETS_DIR`는 따로 보관합니다.
 
-`./mint.sh restore '백업 폴더'`는 두 데이터베이스를 덮어쓰고 서비스를 다시 띄웁니다. 정책 번들(`/bundles/mint.tar.gz`, 공유 볼륨)과 LiteLLM 설정(`deploy/config/litellm.config.yaml`)을 같은 시점의 백업으로 맞춥니다. 사용자 접근을 재개하기 전에 `./mint.sh cli check`로 활성 정책과 OPA 적재 내용을 대조하고, 필요하면 `./mint.sh cli restore check`로 복구 상태를 확인합니다.
+`./mint.sh restore '백업 폴더'`는 두 데이터베이스를 덮어쓰고 서비스를 다시 띄웁니다. 수동 전체 백업은 정책 번들(`/bundles/mint.tar.gz`, 공유 볼륨)과 LiteLLM 설정(`deploy/config/litellm.config.yaml`)까지 자동으로 복구합니다. DB만 들어 있는 일일 백업을 쓰면 현재 정책과 설정이 유지됩니다. 서비스가 다시 기동하면 `./mint.sh cli check`로 활성 정책과 OPA 적재 내용을 대조하고, 필요하면 `./mint.sh cli restore check`로 복구 상태를 확인합니다.
 
 [업그레이드 점검 목록](업그레이드.md) · [복구 점검과 해제 명령](CLI.md#봉인내보내기복원-명령)
