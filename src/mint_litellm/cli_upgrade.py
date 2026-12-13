@@ -2,9 +2,12 @@
 
 import os
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+import psycopg
 
 from mint_litellm.control import upgrade_report
 from mint_litellm.control.db.connection import fetchone
@@ -17,8 +20,8 @@ from mint_litellm.types.events import EventKind
 COMMANDS: tuple[CliCommand, ...] = (
     CliCommand(
         path=("upgrade", "policy"),
-        summary="저장소의 정책 카탈로그가 적용 중인 판본과 다르면 새 판본으로 활성화한다. "
-        "`--check`는 바뀌었는지만 알린다.",
+        summary="활성 조직 정책을 재검증한다. 기본 정책은 카탈로그가 바뀌면 갱신한다. "
+        "`--check`는 활성화 없이 확인한다.",
         roles=ADMIN_ONLY,
         events=(EventKind.POLICY_ACTIVATED,),
     ),
@@ -31,7 +34,7 @@ COMMANDS: tuple[CliCommand, ...] = (
 
 ARGUMENTS: dict[str, list[Any]] = {
     "upgrade policy": [
-        (("--check",), {"action": "store_true", "help": "활성화하지 않고 바뀌었는지만 알린다"}),
+        (("--check",), {"action": "store_true", "help": "호환성과 변경 여부만 확인한다"}),
         (("--policy-root",), {
             "default": os.environ.get("MINT_POLICY_ROOT", "/opt/mint"),
             "help": "policy/ 디렉터리를 담은 루트(기본: MINT_POLICY_ROOT 또는 /opt/mint)"}),
@@ -47,40 +50,75 @@ ARGUMENTS: dict[str, list[Any]] = {
 }
 
 
+def check_active_policy(
+    conn, instance_id: str, path: Path, root: Path, opa: str,
+) -> tuple[dict | None, bool | None]:
+    """현재 게시 파일을 읽어 DB와 대조한다. 조직판이면 기반 규칙 변경 여부도 반환한다."""
+    active = fetchone(
+        conn,
+        "SELECT id, catalog_sha256, bundle_sha256 FROM mint.policy_versions"
+        " WHERE instance_id = %s AND status = 'active'",
+        (instance_id,),
+    )
+    if not active:
+        return None, None
+    try:
+        loaded = policy_bundle.read_prepared_bundle(
+            path, active["id"], active["bundle_sha256"], active["catalog_sha256"],
+        )
+    except OSError as exc:
+        raise ControlError("활성 정책 번들 파일과 읽기 권한을 확인하십시오.") from exc
+    # 보관본(.previous)이 맞아도 현재 서비스가 읽는 파일과 같다는 보장은 없다.
+    if loaded is None:
+        raise ControlError(
+            "DB의 활성 판본과 일치하는 정책 번들이 없습니다. "
+            "같은 시점의 DB와 정책 번들을 복구한 뒤 다시 실행하십시오."
+        )
+    if not policy_bundle.is_organization_bundle(loaded):
+        return active, None
+    try:
+        if policy_bundle.organization_catalog(loaded) is None:
+            raise ValueError("invalid organization catalog")
+        return active, policy_bundle.recheck_organization(loaded, root, opa)
+    except (OSError, ValueError, TypeError, LookupError, AttributeError,
+            subprocess.SubprocessError) as exc:
+        raise ControlError(
+            "활성 조직 정책이 새 판본과 호환되지 않습니다. "
+            "조직 원본을 수정해 다시 검증하십시오."
+        ) from exc
+
+
+def preflight_policy() -> None:
+    """새 제어 컨테이너에서 기존 정책과의 호환성을 검사한다. 운영자를 대리하지 않는다."""
+    try:
+        with psycopg.connect(os.environ["MINT_DATABASE_URL"]) as conn:
+            conn.read_only = True
+            check_active_policy(
+                conn, os.environ.get("MINT_INSTANCE_ID") or "default",
+                Path(os.environ["MINT_OPA_BUNDLE_PATH"]),
+                Path(os.environ["MINT_POLICY_ROOT"]), "opa",
+            )
+    except ControlError as error:
+        sys.exit(str(error))
+    except psycopg.Error:
+        sys.exit("활성 정책 조회에 실패했습니다. 데이터베이스 연결과 권한을 확인하십시오.")
+
+
 def _policy(run) -> None:
     from mint_litellm import cli  # cli가 이 모듈을 불러오므로 늦게 가져온다
 
     a = run.args
-    active = fetchone(
-        run.conn,
-        "SELECT id, catalog_sha256, bundle_sha256 FROM mint.policy_versions"
-        " WHERE instance_id = %s AND status = 'active'",
-        (run.cfg.instance_id,),
+    active, reapply = check_active_policy(
+        run.conn, run.cfg.instance_id, Path(a.bundle_path), Path(a.policy_root), a.opa,
     )
-    if active:
-        path = Path(a.bundle_path)
-        for candidate in (path, path.with_name(path.name + ".previous")):
-            loaded = policy_bundle.read_prepared_bundle(
-                candidate, active["id"], active["bundle_sha256"], active["catalog_sha256"],
-            )
-            if loaded and policy_bundle.is_organization_bundle(loaded):
-                try:
-                    changed = policy_bundle.recheck_organization(
-                        loaded, Path(a.policy_root), a.opa
-                    )
-                except (OSError, ValueError, TypeError, LookupError, AttributeError,
-                        subprocess.SubprocessError) as exc:
-                    raise ControlError(
-                        "활성 조직 정책이 새 판본과 호환되지 않습니다. "
-                        "조직 원본을 수정해 다시 검증하십시오."
-                    ) from exc
-                run.data.update(changed=changed, version=active["id"], reapply=changed)
-                run.say(f"조직 정책 판본 {active['id']}을(를) 재검증해 유지합니다.")
-                if changed:
-                    run.say("기본 규칙이 바뀌었습니다. 새 기준을 반영하려면 조직 원본으로 "
-                            "policy activate <새판본> --policy-mode overlay "
-                            "--policy-dir <조직폴더> 를 실행하십시오.")
-                return
+    if active and reapply is not None:
+        run.data.update(changed=reapply, version=active["id"], reapply=reapply)
+        run.say(f"조직 정책 판본 {active['id']}을(를) 재검증해 유지합니다.")
+        if reapply:
+            run.say("기본 규칙이 바뀌었습니다. 새 기준을 반영하려면 조직 원본으로 "
+                    "policy activate <새판본> --policy-mode overlay "
+                    "--policy-dir <조직폴더> 를 실행하십시오.")
+        return
     prepared = policy_bundle.prepare_bundle(Path(a.policy_root), "probe", opa=a.opa)
     version = f"catalog-{prepared.catalog_sha256[:12]}"
     changed = active is None or active["catalog_sha256"] != prepared.catalog_sha256

@@ -542,12 +542,28 @@ def test_upgrade_runs_every_mechanical_step_in_order(tmp_path):
     assert result.returncode == 0, result.stderr
     log = (tmp_path / "docker.log").read_text(encoding="utf-8")
     order = positions(
-        log, " build litellm", "pg_dump", "stop litellm worker inspector console", "init --out",
+        log, " build litellm", "pg_dump", "preflight_policy",
+        "stop litellm worker inspector console", "init --out",
         "upgrade policy", "up -d litellm", "up -d console", " check", " doctor", "upgrade report",
     )
     assert order == sorted(order)
     assert list((tmp_path / "deploy" / "backups").glob("*/mint.sql"))
     assert "백업:" in result.stdout and "] 사람이 정할 일을 계산해" in result.stdout
+
+
+@pytest.mark.parametrize("with_operator", [True, False])
+def test_failed_policy_preflight_keeps_old_services_running(tmp_path, with_operator):
+    tail = 'case "$*" in *"preflight_policy"*) exit 1;; esac\n'
+    if with_operator:
+        result = upgrade_with_token(tmp_path, tail)
+    else:
+        (tmp_path / "deploy").mkdir()
+        result, _, _ = run(tmp_path, "POSTGRES_PASSWORD=x\n", "upgrade", docker_tail=tail)
+    assert result.returncode != 0
+    assert "이전 판본이 그대로 실행 중" in result.stderr
+    log = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    assert "pg_dump" in log and "preflight_policy" in log
+    assert " stop " not in log and "init --out" not in log and "upgrade policy" not in log
 
 
 def test_upgrade_dry_run_prints_the_plan_and_touches_nothing(tmp_path):
