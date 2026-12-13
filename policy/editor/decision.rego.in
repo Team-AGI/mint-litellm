@@ -1,0 +1,12 @@
+package mint.decision
+
+import data.mint.editor
+import rego.v1
+
+decision := editor.decision
+policy_ids := editor.policy_ids
+obligations := editor.obligations
+observable := editor.observable
+missing_inputs := editor.missing_inputs
+policy_version_id := data.mint.meta.policy_version_id
+bundle_sha256 := data.mint.meta.bundle_sha256

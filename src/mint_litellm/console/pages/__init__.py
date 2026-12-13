@@ -16,6 +16,7 @@ from mint_litellm.console.pages import (
     dashboard,
     endpoints_admin,
     people,
+    policy_editor,
     reports,
     root,
     servers,
@@ -88,6 +89,7 @@ def open_link(token: str, actor: Actor = Depends(page_actor)):
 
 
 for module in (
-    dashboard, approvals, builtins, servers, endpoints_admin, people, reports, root, setup
+    dashboard, approvals, builtins, servers, endpoints_admin, people, policy_editor, reports,
+    root, setup,
 ):
     router.include_router(module.router)

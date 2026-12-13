@@ -44,6 +44,7 @@ ROUTE_ROLES: dict[str, str] = {
     "/policy/shadow/apply": ADMIN,
     "/policy/shadow/cancel": ADMIN,
     "/policy/mode": ADMIN,
+    "/policy/editor": ADMIN,
     # 단말·설정
     "/endpoints/{alias}/pause": ADMIN,
     "/endpoints/{alias}/resume": ADMIN,

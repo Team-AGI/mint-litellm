@@ -1,0 +1,70 @@
+package mint.editor
+
+import rego.v1
+
+editor := data.mint.data.console_editor
+overlay if editor.mode == "overlay"
+
+base_rules := {id |
+	overlay
+	some id in data.mint.policy.applied
+	id in editor.base_rules
+}
+
+base_blocks := {id |
+	some id in base_rules
+	id in data.mint.policy.block_ids
+}
+
+matches_value(expected, _) if expected == ""
+matches_value(expected, path) if {
+	expected != ""
+	expected == object.get(input, path, null)
+}
+
+matched contains rule if {
+	some rule in editor.rules
+	matches_value(rule.org, ["principal", "org_id"])
+	matches_value(rule.server, ["server", "id"])
+	matches_value(rule.tool, ["tool", "name"])
+	matches_value(rule.action_type, ["tool", "action_type"])
+	matches_value(rule.risk_grade, ["tool", "risk_grade"])
+}
+
+organization_ids(outcome) := {rule.id | some rule in matched; rule.outcome == outcome}
+
+blocks := base_blocks | organization_ids("Block")
+base_approvals := {"R2"} if "R2" in base_rules
+else := set()
+approvals := base_approvals | organization_ids("RequireApproval")
+alerts := organization_ids("Alert")
+
+decision := "Block" if count(blocks) > 0
+else := "RequireApproval" if count(approvals) > 0
+else := "Alert" if count(alerts) > 0
+else := "Allow"
+
+policy_ids := sort(blocks) if decision == "Block"
+else := sort(approvals) if decision == "RequireApproval"
+else := sort(alerts) if decision == "Alert"
+else := sort(organization_ids("Allow"))
+
+default observable := false
+observable if {
+	decision == "Block"
+	count(organization_ids("Block")) == 0
+	every id in base_blocks { data.mint.policy.block_observable[id] == true }
+}
+
+call_approval := data.mint.policy.call_approval_obligations if "R2" in base_rules
+else := []
+consent := data.mint.policy.consent_obligations if "R4" in base_rules
+else := []
+confirmation := data.mint.policy.confirmation_obligations if overlay
+else := []
+notice := [{"type": "alert", "severity": "low"}] if decision == "Alert"
+else := []
+obligations := array.concat(array.concat(call_approval, consent), array.concat(confirmation, notice))
+
+missing_inputs := sort([name | some name in data.mint.policy.missing]) if overlay
+else := []
