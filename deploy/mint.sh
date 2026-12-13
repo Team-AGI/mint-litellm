@@ -738,7 +738,7 @@ cmd_restore() (
             fail "전체 백업에는 mint.tar.gz와 litellm.config.yaml이 모두 있어야 합니다."
         fi
         mkdir -p config
-        config_tmp="$(mktemp config/.restore.XXXXXX)"
+        config_tmp="$(mktemp -p config --suffix=.restore)"
         cp -- "$dir/litellm.config.yaml" "$config_tmp"
         "${COMPOSE[@]}" build litellm
         restore_policy_files check "${config_tmp##*/}" < "$dir/mint.tar.gz"

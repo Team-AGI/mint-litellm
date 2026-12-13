@@ -25,7 +25,7 @@ def test_employee_withdrawal_owner_csrf_confirmation_and_resubmission(sworld):
     data = {
         "csrf": staff_tests.staff_tests.csrf(client),
         "state_version": version,
-        "reason": "업무 변경",
+        "reason": "check_failed:업무 <변경>",
         "confirm": "yes",
     }
     assert (
@@ -43,7 +43,9 @@ def test_employee_withdrawal_owner_csrf_confirmation_and_resubmission(sworld):
         == 404
     )
     assert client.post(path + "/withdraw", data=data).status_code == 303
-    assert "철회됨" in client.get(path).text
+    detail = client.get(path).text
+    assert "철회됨" in detail and "철회 사유" in detail
+    assert "check_failed:업무 &lt;변경&gt;" in detail
     assert sworld.query("SELECT count(*) FROM mint.events WHERE kind='intake_decided'")[0][0] == 1
     assert client.post("/staff/intakes", data=staff_tests.form(client)).status_code == 303
 

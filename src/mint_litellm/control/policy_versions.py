@@ -35,9 +35,12 @@ def _prepare(source: PolicySource, version_id: str) -> policy_bundle.PreparedBun
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or error.stdout or b"").decode("utf-8", "replace").strip()
         raise ControlError(f"정책 시험이 실패했습니다: {detail}") from None
-    except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError,
-            subprocess.TimeoutExpired) as error:
+    except FileNotFoundError as error:
         raise ControlError(f"정책 번들을 준비할 수 없습니다: {error}") from None
+    except subprocess.TimeoutExpired:
+        raise ControlError("정책 시험이 제한 시간을 초과했습니다.") from None
+    except (ValueError, OSError, KeyError, IndexError, TypeError, AttributeError) as error:
+        raise ControlError(f"정책 번들이 올바르지 않습니다: {error}") from None
 
 
 def activate(
