@@ -24,6 +24,7 @@ class PolicySource:
     organization_mode: str = "default"
     organization_dir: Path | None = None
     shadow_bundle_path: Path | None = None
+    editor_catalog: bool = False
 
 
 def _prepare(source: PolicySource, version_id: str) -> policy_bundle.PreparedBundle:
@@ -31,6 +32,7 @@ def _prepare(source: PolicySource, version_id: str) -> policy_bundle.PreparedBun
         return policy_bundle.prepare_bundle(
             source.root, version_id, opa=source.opa,
             organization_mode=source.organization_mode, organization_dir=source.organization_dir,
+            editor_catalog=source.editor_catalog,
         )
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or error.stdout or b"").decode("utf-8", "replace").strip()

@@ -407,6 +407,7 @@ def prepare_bundle(
     opa_policy_path: str | None = None,
     organization_mode: str = "default",
     organization_dir: Path | None = None,
+    editor_catalog: bool = False,
 ) -> PreparedBundle:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", policy_version_id):
         raise ValueError("invalid policy version")
@@ -442,15 +443,17 @@ def prepare_bundle(
     _validate_hours(raw_data["business_hours"])
     catalog_data = json.loads(catalog)
     rule_ids = [rule["id"] for rule in catalog_data["rules"]]
+    # Only the declarative console editor may publish a catalog that omits the base rules.
     if organization_dir and (
-        not rule_ids or len(rule_ids) != len(set(rule_ids))
+        (not rule_ids and not editor_catalog) or len(rule_ids) != len(set(rule_ids))
         or any(not isinstance(item.get("id"), str) or not item.get("id")
                or not isinstance(item.get("class"), str)
                for item in catalog_data.get("policies", []))
     ):
         raise ValueError("invalid organization catalog")
-    if (organization_mode != "replace" and not {"R1", "R2", "R3", "R4"} <= set(rule_ids)
-            or organization_mode == "replace" and (
+    if (organization_mode != "replace" and not editor_catalog
+            and not {"R1", "R2", "R3", "R4"} <= set(rule_ids)
+            or (organization_mode == "replace" or editor_catalog) and (
                 any(type(identifier) is not str or not identifier for identifier in rule_ids)
                 or len(rule_ids) != len(set(rule_ids))
             )):

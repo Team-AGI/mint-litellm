@@ -1,0 +1,91 @@
+{% extends "base.html" %}{% import "macros.html" as m %}
+{% block title %}정책 편집 · MINT{% endblock %}
+{% macro rule_form(rule, revision, actions, risks, outcomes) %}
+<form method="post" action="/policy/editor" class="form">
+  {{ m.csrf(actor) }}<input type="hidden" name="revision" value="{{ revision }}">
+  <input type="hidden" name="rule_id" value="{{ rule.id | default('') }}">
+  <label>규칙 이름<input name="name" maxlength="80" required value="{{ rule.name | default('') }}"></label>
+  <label>조직 ID<input name="org" maxlength="160" placeholder="모든 조직" value="{{ rule.org | default('') }}"></label>
+  <label>MCP 서버 ID<input name="server" maxlength="160" placeholder="모든 서버" value="{{ rule.server | default('') }}"></label>
+  <label>도구 이름<input name="tool" maxlength="160" placeholder="모든 도구" value="{{ rule.tool | default('') }}"></label>
+  <label>호출 조건 · 행위<select name="action_type"><option value="">모든 행위</option>
+    {% for key, text in actions.items() %}<option value="{{ key }}"{% if rule.action_type == key %} selected{% endif %}>{{ text }}</option>{% endfor %}
+  </select></label>
+  <label>호출 조건 · 위험도<select name="risk_grade"><option value="">모든 등급</option>
+    {% for key, text in risks.items() %}<option value="{{ key }}"{% if rule.risk_grade == key %} selected{% endif %}>{{ text }}</option>{% endfor %}
+  </select></label>
+  <label>일치할 때<select name="outcome">
+    {% for key, text in outcomes.items() %}<option value="{{ key }}"{% if rule.outcome == key %} selected{% endif %}>{{ text }}</option>{% endfor %}
+  </select></label>
+  <div class="actions"><button class="primary" name="operation" value="save">{{ '수정 저장' if rule.id else '규칙 추가' }}</button>
+    {% if rule.id %}<button name="operation" value="delete" formnovalidate>규칙 삭제</button>{% endif %}
+  </div>
+</form>
+{% endmacro %}
+{% block body %}
+<h1>정책 편집</h1>
+<div class="filterbar"><a class="button" href="/policy">적용 정책 보기</a>
+  <span>{% if active.state == "match" %}등록 판본 {{ active.id }} ({{ active.mode }}){% elif active.state == "unverified" %}등록 판본 {{ active.id }} · 현재 번들 확인 불가{% else %}등록된 활성 판본 없음{% endif %}</span>
+</div>
+{% if ready %}
+{% set revision = saved.revision if saved else 0 %}
+<details{% if not saved %} open{% endif %}>
+  <summary>{{ '새 초안으로 바꾸기' if saved else '정책 구성 선택' }}</summary>
+  <form method="post" action="/policy/editor" class="form">
+    {{ m.csrf(actor) }}<input type="hidden" name="revision" value="{{ revision }}">
+    <label>시작 방식<select name="mode">
+      <option value="overlay">기본 규칙에서 선택</option>
+      <option value="replace">빈 조직 정책에서 시작</option>
+    </select></label>
+    {% if saved %}<p>새 초안은 현재 초안을 대체합니다.</p>{% endif %}
+    <div class="actions"><button name="operation" value="start" class="primary">초안 만들기</button></div>
+  </form>
+</details>
+{% if saved %}
+{% set doc = saved.document %}
+{% if doc.mode == 'overlay' %}
+<h2>사용할 기본 규칙</h2>
+<p>바꿀 기본 규칙의 선택을 풀고 조직 규칙을 추가하세요.</p>
+<form method="post" action="/policy/editor" class="form">
+  {{ m.csrf(actor) }}<input type="hidden" name="revision" value="{{ revision }}">
+  {% for rule in base_rules %}
+  <label><input type="checkbox" name="base_rules" value="{{ rule.id }}"{% if rule.id in doc.base_rules %} checked{% endif %}> {{ rule.id }} · {{ rule.description }}</label>
+  {% endfor %}
+  <div class="actions"><button name="operation" value="base">선택 저장</button></div>
+</form>
+{% endif %}
+<h2>조직 규칙</h2>
+{% if not doc.rules %}<p>초안에 작성한 조직 규칙이 없습니다.</p>{% endif %}
+{% for rule in doc.rules %}
+<details><summary>{{ rule.name }} · {{ outcomes[rule.outcome] }}</summary>
+  {{ rule_form(rule, revision, actions, risks, outcomes) }}
+</details>
+{% endfor %}
+<details{% if not doc.rules %} open{% endif %}><summary>조직 규칙 추가</summary>
+  <ul>
+    <li>비운 범위와 조건은 모두 일치합니다. 이름과 ID는 정확히 일치해야 합니다.</li>
+    <li>여러 규칙이 맞으면 차단, 호출별 승인, 경고, 허용 순으로 적용합니다.</li>
+    <li>맞는 규칙이 없으면 OPA는 허용으로 판정합니다.</li>
+    <li>신원 확인, 도입 승인·철회, 계약 대조와 단말 실행 통제는 제품이 처리합니다.</li>
+  </ul>
+  {{ rule_form({}, revision, actions, risks, outcomes) }}
+</details>
+<h2>검증과 적용</h2>
+{% if active.state == 'match' and saved.validated_sha256 == active.bundle_sha256 %}
+<p>현재 초안의 번들이 적용 중입니다.</p>
+{% elif saved.validated_sha256 %}<p>현재 초안의 마지막 검증을 통과했습니다.</p>
+{% else %}<p>현재 초안의 검증 기록이 없습니다.</p>{% endif %}
+<form method="post" action="/policy/editor" class="filters">
+  {{ m.csrf(actor) }}<input type="hidden" name="revision" value="{{ revision }}">
+  <button name="operation" value="validate">검증</button>
+  <button name="operation" value="apply" class="primary">검증 후 적용</button>
+</form>
+{% endif %}
+<form method="post" action="/policy/editor" class="filters">
+  {{ m.csrf(actor) }}
+  <button name="operation" value="restore">배포판 기본 정책 복원</button>
+</form>
+{% else %}
+<p>이 콘솔에 정책 엔진이 설정되지 않았습니다.</p>
+{% endif %}
+{% endblock %}
