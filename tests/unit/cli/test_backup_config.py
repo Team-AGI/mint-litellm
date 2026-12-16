@@ -167,3 +167,79 @@ def test_backup_encryption_needs_the_passphrase(mint, tmp_path):
     mint.env[backup.PASSPHRASE_ENV] = "wrong"
     code, _, err = mint.run("backup", "restore", str(path), "--yes", token=token)
     assert code != 0 and "복호" in err
+
+
+def deployment_backup(tmp_path):
+    import base64
+    import hashlib
+
+    from mint_litellm.restore import files
+
+    root = tmp_path / "backup"
+    target = tmp_path / "volumes"
+    target.mkdir()
+    for part in backup.STATE_DIRS:
+        (root / "state" / part).mkdir(parents=True)
+    for name in backup.DEPLOY_FILES:
+        (root / name).write_bytes(b"default\n")
+    state = root / "state"
+    key = b"k" * 32
+    files.atomic_write(state / "export/default/latest.json", files.sign({"state_epoch": 3}, key))
+    for name in ("packs/pack/demo.whl", "export/events/part.gz", "buffer/one.open"):
+        path = state / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"original")
+    listing = b"".join(
+        hashlib.sha256(path.read_bytes()).hexdigest().encode() + b" *" + name.encode() + b"\n"
+        for name, path in sorted(
+            (p.relative_to(root).as_posix(), p) for p in root.rglob("*") if p.is_file()
+        )
+    )
+    (root / "SHA256SUMS").write_bytes(listing)
+    return (
+        root,
+        target,
+        {
+            "MINT_EXPORT_DIR": str(target / "export"),
+            "MINT_EXPORT_HMAC_KEY": base64.urlsafe_b64encode(key).decode(),
+        },
+    )
+
+
+def test_deployment_backup_validates_then_restores_empty_volumes(tmp_path):
+    from mint_litellm.cli_restore import _deployment_files
+
+    root, target, env = deployment_backup(tmp_path)
+    _deployment_files("check", root, env)
+    assert not list(target.iterdir())
+    _deployment_files("publish", root, env)
+    for name in (
+        "packs/pack/demo.whl",
+        "buffer/one.open",
+        "export/default/latest.json",
+        "export/events/part.gz",
+    ):
+        assert (target / name).read_bytes() == (root / "state" / name).read_bytes()
+
+
+@pytest.mark.parametrize("problem", ["instance", "missing", "extra", "sql", "list", "key"])
+def test_bad_deployment_backup_cannot_write_volumes(tmp_path, problem):
+    from mint_litellm.cli_restore import _deployment_files
+    from mint_litellm.control.errors import ControlError
+
+    root, target, env = deployment_backup(tmp_path)
+    if problem == "instance":
+        env["MINT_INSTANCE_ID"] = "other"
+    elif problem == "missing":
+        (root / "state/packs/pack/demo.whl").unlink()
+    elif problem == "extra":
+        (root / "state/extra").mkdir()
+    elif problem == "sql":
+        (root / "mint.sql").write_bytes(b"changed")
+    elif problem == "list":
+        (root / "SHA256SUMS").write_bytes(b"../../other\n")
+    else:
+        env["MINT_EXPORT_HMAC_KEY"] = "A" * 43
+    with pytest.raises(ControlError):
+        _deployment_files("publish", root, env)
+    assert not list(target.iterdir())

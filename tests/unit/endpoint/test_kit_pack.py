@@ -1255,3 +1255,63 @@ def test_ctrl_c_ends_the_screen_without_a_traceback(tmp_path, folder, reports):
     out = io.StringIO()
     assert kit_module.run_screen(kit, state, None, {}, read=interrupt, out=out) == 130
     assert out.getvalue().endswith("중단했습니다\n")
+
+
+def test_deployment_backup_restores_a_runnable_pack_on_empty_volumes(tmp_path):
+    import base64
+    import shutil
+    import subprocess
+
+    import mint_litellm
+    from mint_litellm.cli_restore import _deployment_files
+    from mint_litellm.restore import files
+
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("배포 백업 스크립트는 bash가 필요하다")
+    script = Path(mint_litellm.__file__).resolve().parents[2] / "deploy/backup-schedule.sh"
+    source, backups, target = (tmp_path / name for name in ("source", "backups", "target"))
+    for folder in (backups, target, tmp_path / "bin"):
+        folder.mkdir()
+    for part in ("packs", "buffer", "export", "config", "policy-overrides", "bundles"):
+        (source / part).mkdir(parents=True)
+    dump = tmp_path / "bin/pg_dump"
+    dump.write_bytes(b"#!/bin/sh\necho dump\n")
+    dump.chmod(0o755)
+    (source / "bundles/mint.tar.gz").write_bytes(b"policy")
+    (source / "config/litellm.config.yaml").write_bytes(b"{}\n")
+    key = b"a" * 32
+    files.atomic_write(source / "export/default/latest.json", files.sign({"state_epoch": 7}, key))
+    digest, blobs = pack_of(GOOD)
+    kit_module.stage_blobs(blobs, source / "packs" / digest)
+    subprocess.run(
+        [bash, str(script), "once"],
+        check=True,
+        env={
+            **os.environ,
+            "PATH": f"{dump.parent}{os.pathsep}{os.environ['PATH']}",
+            "BACKUP_SOURCE": source.as_posix(),
+            "BACKUP_DIR": backups.as_posix(),
+            "MINT_INSTANCE_ID": "default",
+        },
+    )
+    (folder,) = backups.iterdir()
+    _deployment_files(
+        "publish",
+        folder,
+        {
+            "MINT_EXPORT_DIR": str(target / "export"),
+            "MINT_EXPORT_HMAC_KEY": base64.urlsafe_b64encode(key).decode(),
+        },
+    )
+    assert files.read_verified(target / "export/default/latest.json", [key])["state_epoch"] == 7
+    recovered = {f.name: io.BytesIO(f.read_bytes()) for f in (target / "packs" / digest).iterdir()}
+    installed = kit_module.install_blobs(digest, recovered, tmp_path / "client")
+    assert kit_module.ready_status(installed, digest) == "ok"
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", "import demo\nprint(demo.main())"],
+        cwd=installed,
+        capture_output=True,
+        check=True,
+    )
+    assert result.stdout.strip() == b"0"
