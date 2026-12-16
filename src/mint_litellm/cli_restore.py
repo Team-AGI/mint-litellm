@@ -161,3 +161,36 @@ HANDLERS = {
     "restore attest": _restore_attest,
     "restore accept-stale": _restore_accept_stale,
 }
+
+
+def _deployment_files(phase: str, root: Path, environ: dict[str, str]) -> None:
+    """배포 스크립트 전용. DB를 되돌리기 전과 볼륨을 쓰기 직전에 검증한다."""
+    from mint_litellm.control import backup
+    from mint_litellm.control.errors import ControlError
+
+    iid = environ.get("MINT_INSTANCE_ID") or "default"
+    backup.check_directory(root, iid)
+    settings = Stage2Settings.from_env(environ)
+    source = root / "state" / "export"
+    latest = files.latest_path(source, iid)
+    if latest.exists():
+        try:
+            files.read_verified(latest, exports.keys(settings))
+        except files.ExportUnverified:
+            raise ControlError("감사 내보내기의 서명과 복원 환경의 키를 확인하십시오.") from None
+    if phase == "publish":
+        backup.restore_volumes(root / "state", settings.export_dir.parent)
+
+
+if __name__ == "__main__":
+    import os
+    import sys
+
+    from mint_litellm.control.errors import ControlError
+
+    if sys.argv[1:] not in (["check"], ["publish"]):
+        sys.exit("백업 검증 또는 복구 작업을 지정하십시오.")
+    try:
+        _deployment_files(sys.argv[1], Path("/backup"), dict(os.environ))
+    except (OSError, ValueError, ControlError) as error:
+        sys.exit(f"백업을 복원할 수 없습니다. {error}")

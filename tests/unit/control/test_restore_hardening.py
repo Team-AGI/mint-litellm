@@ -572,3 +572,27 @@ def test_markers_are_written_through_a_temporary_file_and_a_rename(world, monkey
     assert {".archived", ".moved", ".publishing", ".done"} <= set(seen)
     assert restore_publish._read_marker(
         next(world["settings"].export_dir.glob("*/restored/*/.done"))) is not None
+
+
+def test_volume_restore_preserves_live_revocations_and_pending_events(tmp_path):
+    from mint_litellm.control import backup
+
+    source, live = tmp_path / "source", tmp_path / "live"
+    for root in (source, live):
+        for part in ("packs", "export/default/negative", "export/events", "buffer"):
+            (root / part).mkdir(parents=True)
+        (root / "export/default/latest.json").write_bytes(root.name.encode())
+        (root / "buffer/one.open").write_bytes(root.name.encode())
+    (live / "export/default/negative/7.json").write_bytes(b"revoked")
+    (source / "export/default/negative/3.json").write_bytes(b"old")
+    (source / "export/events/archive.gz").write_bytes(b"archive")
+    (live / "export/events/recent.gz").write_bytes(b"recent")
+    for _ in range(2):
+        backup.restore_volumes(source, live)
+    assert (live / "export/default/latest.json").read_bytes() == b"live"
+    assert (live / "export/default/negative/7.json").read_bytes() == b"revoked"
+    assert not (live / "export/default/negative/3.json").exists()
+    assert (live / "export/events/archive.gz").read_bytes() == b"archive"
+    assert (live / "export/events/recent.gz").read_bytes() == b"recent"
+    assert sorted(p.read_bytes() for p in (live / "buffer").iterdir()) == [b"live", b"source"]
+    assert len(list((live / "buffer").glob("*.jsonl"))) == 1
