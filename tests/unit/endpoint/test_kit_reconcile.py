@@ -23,7 +23,7 @@ def strip_isolation(path):
     text = path.read_text(encoding="utf-8")
     old = re.sub(r"\s*\"-I\",|\"-I\", | -I |'-I' ", lambda m: " " if m[0] == " -I " else "", text)
     assert old != text
-    path.write_text(old, encoding="utf-8")
+    path.write_bytes(old.encode("utf-8"))  # 실행 옵션만 바꾸고 원래 줄바꿈은 유지한다.
 
 
 @pytest.mark.parametrize("windows", [False, True])
@@ -75,3 +75,29 @@ def test_admin_content_is_kept(tmp_path, reports):
     for path in (requirements, config):
         assert path.read_text(encoding="utf-8") == fresh[path].decode() + corp
     assert kit.reconcile_commands(state) is False
+
+
+def test_organization_scope_loss_removes_only_the_old_servers_and_running_calls(
+    tmp_path,
+    reports,
+    monkeypatch,
+):
+    from test_kit_remediation import installed, kit_module, launched
+
+    from mint_litellm.endpoint.refresh import revoke_names
+
+    kit, state = installed(tmp_path, harnesses=("claude",))
+    first = launched(kit, "srv-1", 111, "100")
+    other = launched(kit, "srv-2", 222, "200")
+    monkeypatch.setattr(kit_module, "proc_start", lambda pid, windows: str(pid // 111 * 100))
+    stopped = []
+    monkeypatch.setattr(kit_module.os, "kill", lambda pid, sig: stopped.append(pid))
+    reported = state["mcp_servers"]
+    lost = revoke_names({name: "approved" for name in reported}, reported, ["srv-2"])
+    assert lost == ["srv-1"]
+    kit.remediate(state, lost)
+    kit.drop_contracts(state, lost)
+    assert stopped == [111] and not first.exists() and other.exists()
+    assert state["mcp_servers"] == ["srv-2"]
+    assert "srv-1" not in kit.local_contracts()
+    assert "srv-2" in kit.local_contracts()

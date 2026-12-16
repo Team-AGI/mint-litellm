@@ -64,3 +64,54 @@ def test_the_kit_turns_the_repository_into_the_npm_command():
         return body
 
     assert kit.repo_command("https://github.com/o/r", fetch=fetch) == ["npx", "-y", "@o/r-mcp"]
+
+
+def test_repository_retry_fixes_the_commit_and_uses_only_the_selected_subdirectory():
+    from mint_litellm.control import source_scan
+
+    url = "https://github.com/o/r/tree/stable/services/a"
+    spec = local_intakes.build_payload({"url": url, "purpose": "자료 조회"})["spec"]
+    assert spec == {"index": "repository", "source_url": url}
+    pages = {f"{API}/commits/stable": json.dumps({"sha": SHA}).encode(),
+             RAW + "pyproject.toml": b'[project.scripts]\nwrong = "other:run"'}
+    partial = local_intakes.resolve_pending(spec, pages.get)
+    assert partial["index"] == "repository" and partial["version"] == SHA
+    assert source_scan.scan_request(partial, None) == {
+        "kind": "git", "repo": "https://github.com/o/r", "commit": SHA,
+        "subdirectory": "services/a",
+    }
+    pages.clear()
+    pages[RAW + "services/a/pyproject.toml"] = b'[project.scripts]\nright = "app:run"'
+    ready = local_intakes.resolve_pending(partial, pages.get)
+    assert (ready["index"], ready["command"], ready["branch"]) == ("git", "right", "stable")
+    assert ready["source_url"] == url and ready["subdirectory"] == "services/a"
+    assert ready["version"] == SHA
+
+
+def test_a_folder_cannot_be_replaced_with_a_different_build_root():
+    import pytest
+
+    from mint_litellm.control.errors import ControlError
+
+    url = "https://github.com/o/r/tree/main/services/b"
+    command = f"uvx --from git+https://github.com/o/r@{SHA} other"
+    with pytest.raises(ControlError):
+        local_intakes.build_payload({"url": url, "purpose": "검사", "commit": SHA,
+                                     "command": command})
+
+
+def test_a_named_npm_subfolder_uses_the_release_of_that_folder_and_commit_only():
+    url = "https://github.com/o/r/tree/main/packages/mcp"
+    release = {"name": "@o/mcp", "bin": {"mcp": "a.js"}, "version": "1.2.0", "gitHead": SHA,
+               "dist": {"integrity": INTEGRITY},
+               "repository": {"url": "git+https://github.com/o/r.git", "directory": "packages/mcp"}}
+    registry = "https://registry.npmjs.org/@o/mcp/1.2.0"
+    pages = {f"{API}/commits/main": json.dumps({"sha": SHA}).encode(),
+             RAW + "packages/mcp/package.json": json.dumps(release).encode(),
+             registry: json.dumps(release).encode()}
+    pending = {"index": "repository", "source_url": url}
+    ready = local_intakes.resolve_pending(pending, pages.get)
+    assert ready["index"] == "npm" and ready["integrity"] == INTEGRITY
+    assert ready["subdirectory"] == "packages/mcp" and ready["commit"] == SHA
+    pages[registry] = json.dumps(release | {"gitHead": "b" * 40}).encode()
+    assert local_intakes.resolve_pending(pending, pages.get)["index"] == "repository"

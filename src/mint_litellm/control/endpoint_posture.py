@@ -49,6 +49,7 @@ import psycopg
 
 from mint_litellm.control import alerts, endpoint_kits
 from mint_litellm.control.db.connection import fetchall
+from mint_litellm.endpoint.evidence import PROOF_MAX_AGE
 from mint_litellm.endpoint.remediation import LIVE
 from mint_litellm.types.events import AlertKind
 
@@ -118,7 +119,15 @@ def findings(
             wanted[f"{kind}:{row['key_alias']}"] = (
                 kind, "medium", {**who, "reason": row["update_error"]}
             )
-        if row["install_mode"] == "user":
+        verified = row.get("verified_at")
+        if row["install_mode"] == "user" or (
+            row["install_mode"] == "managed"
+            and (
+                not verified
+                or (now is not None and now - verified > PROOF_MAX_AGE)
+                or row.get("policy_match") is not True
+            )
+        ):
             kind = AlertKind.ENDPOINT_UNMANAGED.value
             untrusted = {"hook_trust": "untrusted"} if row.get("hook_trust") == "untrusted" else {}
             wanted[f"{kind}:{row['key_alias']}"] = (kind, "medium", {**who, **untrusted})
@@ -195,6 +204,7 @@ def scan(
         conn,
         "SELECT user_id, key_alias, install_mode, mcp_servers, processes, autostart,"
         " outside_processes, hook_trust, update_error, reported_at, expires_at,"
+        " verified_at, policy_match,"
         " clock_timestamp() AS now"
         " FROM mint.endpoint_installs WHERE instance_id = %s AND revoked_at IS NULL"
         " AND install_mode IN ('managed', 'user', 'removed')",

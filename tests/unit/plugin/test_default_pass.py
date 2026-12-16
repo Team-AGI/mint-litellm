@@ -90,14 +90,27 @@ def test_the_request_helper_is_importable():
     assert request() is not None
 
 
-def test_a_post_block_stays_listed_blocks_the_call_and_lifts_at_once():
+def test_a_post_block_hides_only_the_denied_tool_and_lifts_at_once():
     deny = denial(scope_type="user", scope_id="u1", server_id="srv-1", tools=("drop",))
     snap = snapshot(approvals=(approval(tools=(ALL_TOOLS,)),), denials=(deny,))
     me = principal(snap)
-    assert denial_and_approval(snap, me, RESOLVED, "drop", listing=True).results == []
+    assert denial_and_approval(snap, me, RESOLVED, "drop", listing=True).results
+    for tool in ("read", "new_tool"):
+        assert not denial_and_approval(snap, me, RESOLVED, tool, listing=True).results
+        assert not denial_and_approval(snap, me, RESOLVED, tool).results
     assert denial_and_approval(snap, me, RESOLVED, "drop").results
     lifted = replace(snap, denials=())
     assert denial_and_approval(lifted, principal(lifted), RESOLVED, "drop").results == []
+    assert not denial_and_approval(lifted, me, RESOLVED, "drop", listing=True).results
     # 미승인 서버는 목록에서도 여전히 빠진다
     bare = snapshot(approvals=(), denials=())
     assert denial_and_approval(bare, principal(bare), RESOLVED, "drop", listing=True).results
+
+
+def test_discovery_of_an_open_approval_preserves_future_tools_and_action_denials():
+    deny = denial(scope_type="server", scope_id="srv-1", tools=("action:delete",))
+    snap = snapshot(approvals=(approval(tools=("read",), all_tools=True),), denials=(deny,))
+    me = principal(snap)
+    for listing in (True, False):
+        assert denial_and_approval(snap, me, RESOLVED, "remove", "delete", listing).results
+        assert not denial_and_approval(snap, me, RESOLVED, "future", "read", listing).results

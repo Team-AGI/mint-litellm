@@ -2,9 +2,10 @@
 
 from mint_litellm.control import orgs as domain
 from mint_litellm.control.context import Context
-from mint_litellm.control.db.connection import fetchall
+from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import ControlError, not_found
 from mint_litellm.control.services.base import lock_version, service, transact
+from mint_litellm.types.events import EventKind
 from mint_litellm.types.identity import SubjectType
 
 
@@ -13,8 +14,32 @@ def add(ctx: Context, org_id: str, name: str) -> None:
     domain.add(ctx, org_id, name)
 
 
+@service("org add")
+def rename(ctx: Context, org_id: str, name: str, *, expected_version: int) -> None:
+    lock_version(ctx, "orgs", org_id, expected_version)
+    domain.require_active(ctx, org_id)
+    if not 1 <= len(name.strip()) <= 256:
+        raise ControlError("조직 이름은 1자 이상 256자 이하여야 합니다.")
+    row = fetchone(
+        ctx.conn,
+        "UPDATE mint.orgs SET name = %s WHERE instance_id = %s AND org_id = %s"
+        " AND name <> %s RETURNING state_version",
+        (name.strip(), ctx.instance_id, org_id, name.strip()),
+    )
+    if row:
+        ctx.emit(
+            EventKind.ORG_RENAMED,
+            org_id,
+            row["state_version"],
+            {"org_id": org_id, "name": name.strip()},
+        )
+
+
 @service("org close")
 def close(ctx: Context, org_id: str, *, expected_version: int | None = None) -> None:
+    from mint_litellm.control import org_access
+
+    org_access.lock_groups(ctx)
     lock_version(ctx, "orgs", org_id, expected_version)
     domain.close(ctx, org_id)
 
@@ -24,9 +49,18 @@ def bind(ctx: Context, org_id: str, subject_type: SubjectType, subject_id: str) 
     domain.bind(ctx, org_id, subject_type, subject_id)
 
 
+@service("org bind")
+def move(
+    ctx: Context, org_id: str, subject_type: SubjectType, subject_id: str, binding_id: str
+) -> None:
+    domain.move(ctx, org_id, subject_type, subject_id, binding_id)
+
+
 @service("org unbind")
-def unbind(ctx: Context, subject_type: SubjectType, subject_id: str) -> None:
-    domain.unbind(ctx, subject_type, subject_id)
+def unbind(
+    ctx: Context, subject_type: SubjectType, subject_id: str, binding_id: str | None = None
+) -> None:
+    domain.unbind(ctx, subject_type, subject_id, binding_id)
 
 
 def _suggestions(ctx: Context, where: str, args: tuple) -> list[dict]:

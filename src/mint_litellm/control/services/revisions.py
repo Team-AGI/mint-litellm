@@ -175,7 +175,8 @@ def respec(old: dict, version: str, fetch: Callable[[str], bytes | None] | None)
     """운영 판의 명세에서 판본만 바꾼 새 명세. npm은 그 판본의 무결성 해시를 다시 받는다."""
     from mint_litellm.control.services import package_refs
 
-    keep = {k: old[k] for k in ("file_access", "network", "allowed_hosts", "env_names", "env")
+    keep = {k: old[k] for k in ("file_access", "network", "allowed_hosts", "env_names", "env",
+                                "source_url", "branch", "subdirectory")
             if k in old}
     index = old.get("index")
     if index == "git":
@@ -599,8 +600,8 @@ def _git_latest(spec: dict, mode: str, fetch: Callable[[str], bytes | None]) -> 
     api = f"https://api.github.com/repos/{repo}"
     now = version_of(spec)
     if mode == "head":
-        meta = _json(fetch, api) or {}
-        head = _json(fetch, f"{api}/commits/{meta.get('default_branch') or 'HEAD'}") or {}
+        branch = spec.get("branch") or (_json(fetch, api) or {}).get("default_branch") or "HEAD"
+        head = _json(fetch, f"{api}/commits/{quote(branch, safe='')}") or {}
         picks = [str(head.get("sha") or "")]
     else:
         tags = [(v, t["commit"]["sha"]) for t in (_json(fetch, f"{api}/tags?per_page=100") or [])

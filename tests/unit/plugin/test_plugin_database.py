@@ -512,6 +512,10 @@ def test_the_epoch_follows_changes_and_negative_state_is_detected(scenario, plug
 @pytest.mark.parametrize(
     "statement",
     [
+        "DELETE FROM mint.org_bindings WHERE instance_id = %(iid)s AND subject_type='team'",
+        "INSERT INTO mint.denials(id,instance_id,org_id,scope_type,scope_id,server_id,"
+        " reason,created_by) VALUES(gen_random_uuid(),%(iid)s,'org1','org','org1','srv-1',"
+        " '중지','admin')",
         "UPDATE mint.servers SET status = 'suspended' WHERE instance_id = %(iid)s",
         "UPDATE mint.usage_relations SET status = 'terminating' WHERE instance_id = %(iid)s",
         "INSERT INTO mint.denials (id, instance_id, org_id, scope_type, scope_id, reason,"

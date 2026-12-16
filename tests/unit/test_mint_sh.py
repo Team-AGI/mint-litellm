@@ -485,7 +485,8 @@ def test_up_creates_the_default_root_admin_on_a_fresh_install(tmp_path):
     assert "operator bootstrap --name root --user-id root" in log
     assert "policy activate initial" in log
     assert (secrets / "operator.token").read_text(encoding="utf-8") == "mint_op-1_x\n"
-    assert "root / 비밀번호 rootroot" in result.stdout
+    assert "root / 비밀번호 rootrootroot " in result.stdout
+    assert "admin1" not in result.stdout and "adminadmin" not in result.stdout
     assert "rootroot" not in log and not list(secrets.glob("ui-login-*"))
 
 

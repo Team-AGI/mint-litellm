@@ -246,3 +246,18 @@ def test_guarddog_hits_need_review_and_a_missing_scan_never_passes():
     gone = {"status": "error", "reason": "SCANNER_UNAVAILABLE"}
     assert source_scan.malware_outcome(gone, []).reason == "SCANNER_UNAVAILABLE"
     assert source_scan.malware_outcome(None, []).result == "indeterminate"
+
+
+def test_duplicate_declarations_keep_the_highest_risk_and_policy_evidence():
+    item = {"name": "read_items", "path": "server.py", "line": 12, "arguments": ["url"]}
+    risky = {**item, "marker": True, "line": 21, "arguments": ["command"]}
+    out = source_scan.code_outcome({"status": "error", "reason": "SCAN_INCOMPLETE",
+                                    "static_tools": [item, risky, None, {"name": "invalid"}]})
+    assert out.result == "indeterminate"
+    tool, = out.inputs["static_tools"]
+    assert tool["name"] == "read_items" and tool["duplicates"] == 1 and tool["line"] == 21
+    assert tool["risk"] == "critical" and tool["action"] == "exec"
+    findings = {f["code"]: f for f in tool["findings"]}
+    assert findings["marker"]["violation"] and findings["marker"]["policies"] == ["POL-I-04"]
+    assert not findings["exec"]["violation"] and "POL-E-07" in findings["outside"]["policies"]
+    assert source_scan.review_needed(out.inputs)

@@ -54,6 +54,9 @@ def set_default_org(ctx: Context, org_id: str | None) -> None:
         (org_id, ctx.instance_id),
     )
     _changed(ctx, row, {"default_org_id": org_id})
+    from mint_litellm.control import org_access
+
+    org_access.resync(ctx)
 
 
 def set_mode(ctx: Context, mode: Mode, ceiling: Mode) -> None:

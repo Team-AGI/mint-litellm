@@ -98,6 +98,17 @@ def test_the_policy_screen_names_policies_instead_of_showing_internal_ids(world,
     assert "관측 허용 정책" in html and "관측으로 전환할 수 있는" not in html
     assert re.search(r"<dt>관측 허용 정책</dt><dd>[^<]*[가-힣]", html)
     assert "R1, R3" not in html
+    assert "승인 범위 밖 호출, 업무 시간 밖 호출" in html
+
+
+def test_unverified_policy_does_not_borrow_default_names(world, admin, monkeypatch):
+    from mint_litellm.console import audit_report
+
+    view = {"state": "unverified", "id": "org", "bundle_sha256": "a" * 64, "catalog": None}
+    monkeypatch.setattr(audit_report, "active_policy", lambda actor: view)
+    html = admin.get("/policy").text
+    assert "이름 확인 불가 (R1), 이름 확인 불가 (R3)" in html
+    assert "승인 범위 밖 호출" not in html
 
 
 def test_an_empty_fleet_shows_a_dash_instead_of_a_zero_over_zero_rate(world, admin):

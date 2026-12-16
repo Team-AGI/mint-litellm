@@ -353,7 +353,9 @@ def repo_intake(request: Request, actor: StaffActor, form: dict):
             form = {**form, **local_intakes.resolve(form["url"]), "step": "submit"}
         except ControlError as error:
             return intake_form(request, actor, form, error=str(error), status=422)
-        return intake_form(request, actor, form)
+        if form["command"] or not staff_intakes.repo_parts(form["url"]):
+            return intake_form(request, actor, form)
+        form["pending"] = True
     target = {"existing": False}
 
     def action():

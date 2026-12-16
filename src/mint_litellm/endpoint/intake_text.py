@@ -16,6 +16,7 @@ REASON = {
     "ARGV_INVALID": "실행 인자 형식이 맞지 않습니다",
     "SPEC_INVALID": "신청 명세 형식이 맞지 않습니다",
     "PACK_INDEX_NOT_ALLOWED": "이 패키지 저장소는 허용되지 않았습니다",
+    "REPOSITORY_PENDING": "저장소의 실행 정보를 확인하고 있습니다",
     "PACK_RESOLVE_FAILED": "패키지를 받지 못했습니다",
     "PACK_SDIST_ONLY": "소스 배포본만 있어 묶을 수 없습니다",
     "PACK_DIRECT_URL": "직접 주소 패키지는 묶을 수 없습니다",

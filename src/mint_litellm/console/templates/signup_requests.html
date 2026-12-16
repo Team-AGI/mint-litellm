@@ -1,10 +1,23 @@
 {% extends "base.html" %}{% import "macros.html" as m %}
 {% block title %}가입 요청 · MINT{% endblock %}
 {% block body %}<h1>가입 요청</h1>
+{% if invite_code %}<div class="effect" role="status">가입 요청 화면에서 한 번만 사용할 수 있는 초대 코드입니다. 24시간 안에 사용하십시오. <strong>{{ invite_code }}</strong></div>{% endif %}
+{% if active_orgs %}
+<h2>조직 구성원 초대</h2>
+<form method="post" action="/signup-requests/invite" class="filters" hx-boost="false">
+  {{ m.csrf(actor) }}
+  <label>아이디<input name="email" minlength="3" maxlength="64" required></label>
+  <label>조직<select name="org_id">{% for o in active_orgs %}<option value="{{ o.org_id }}">{{ o.name }}</option>{% endfor %}</select></label>
+  <label>역할<select name="role"><option value="staff">직원</option><option value="admin">관리자</option></select></label>
+  <button type="submit">초대 코드 발급</button>
+</form>
+{% endif %}
 <table><thead><tr><th>아이디</th><th>이름</th><th>요청 시각</th><th>상태와 처리</th></tr></thead><tbody>
 {% for row in rows %}<tr><td>{{ row.email }}</td><td>{{ row.display_name }}</td><td>{{ row.requested_at | when }}</td><td>
 {% if row.status == 'pending' and not row.decided_at %}<div class="row-actions">
-{% call m.confirm_dialog('approve-' ~ loop.index, '승인', '가입 승인 — ' ~ row.email, row.display_name ~ ' 님의 계정을 만듭니다. 승인하면 이 아이디와 요청한 비밀번호로 로그인할 수 있습니다.', '/signup-requests/' ~ row.id ~ '/approve', actor, '승인', danger=false, trigger_class='primary') %}{% endcall %}
+{% call m.confirm_dialog('approve-' ~ loop.index, '승인', '가입 승인 — ' ~ row.email, row.display_name ~ ' 님의 계정을 만듭니다. 승인하면 이 아이디와 요청한 비밀번호로 로그인할 수 있습니다.', '/signup-requests/' ~ row.id ~ '/approve', actor, '승인', danger=false, trigger_class='primary') %}
+<label>조직<select name="org_id"><option value="">기존 소속 또는 기본 조직</option>{% for o in active_orgs %}<option value="{{ o.org_id }}">{{ o.name }}</option>{% endfor %}</select></label>
+{% endcall %}
 {% call m.confirm_dialog('reject-' ~ loop.index, '거절', '가입 거절 — ' ~ row.email, '요청한 비밀번호 정보가 지워집니다. 다시 가입 요청을 받아야 합니다.', '/signup-requests/' ~ row.id ~ '/reject', actor, '거절') %}
 <label>거절 사유(선택)<input name="reason" maxlength="1000" autocomplete="off"></label>
 {% endcall %}</div>

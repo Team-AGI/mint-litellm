@@ -83,6 +83,10 @@ def fleet(world):
     add_install(world, "lost-1", "managed", ago="3 days")
     add_install(world, "free-1", "user")
     add_install(world, "gone-1", "managed", revoked=True)
+    world.query(
+        "UPDATE mint.endpoint_installs SET verified_at = reported_at, policy_match = true"
+        " WHERE install_mode = 'managed'"
+    )
     return world.session_client("admin")
 
 
@@ -334,3 +338,39 @@ def test_ocsf_admin_registers_https_and_requests_a_test(world, admin):
         "SELECT kind, endpoint, options, test_requested_at IS NOT NULL "
         "FROM mint.siem_targets WHERE name = 'soc'"
     ) == [("ocsf", "https://siem.test/events", {}, True)]
+
+
+def test_organization_menu_rename_and_membership_controls(world, admin):
+    assert world.session_client("approver").get("/orgs").status_code == 403
+    html = admin.get("/orgs").text
+    assert 'href="/orgs"' in html and "조직 생성" in html
+    assert form_post(world, admin, "/orgs/rename", org_id="acme", state_version=1,
+                     name="영업부").status_code == 303
+    data = {"subject_type": "user", "subject_id": "worker"}
+    assert form_post(world, admin, "/orgs/bind", org_id="acme", **data).status_code == 303
+    html = admin.get("/orgs").text
+    assert "영업부" in html and "worker" in html
+    assert form_post(world, admin, "/orgs/unbind", **data).status_code == 303
+    assert not world.query("SELECT id FROM mint.org_bindings")
+
+
+def test_a_self_report_alone_is_not_counted_as_applied_and_the_reason_is_localized(world):
+    add_install(world, "only-report", "managed")
+    world.query(
+        "UPDATE mint.endpoint_installs SET install_failure = 'certificate', policy_match = false"
+        " WHERE user_id = 'only-report'"
+    )
+    admin = world.session_client("admin")
+    page = admin.get("/endpoints?tab=installs&state=unapplied").text
+    assert "only-report" in page and "관리형 보고" in page
+    assert "정책 불일치" in page and "인증서 확인 실패" in page
+    assert "only-report" not in admin.get("/endpoints?tab=installs&state=applied").text
+
+
+def test_an_expired_device_proof_is_not_renewed_by_a_recent_report(fleet, world):
+    world.query(
+        "UPDATE mint.endpoint_installs SET verified_at = now() - interval '2 days'"
+        " WHERE user_id = 'ok-1'"
+    )
+    page = fleet.get("/endpoints?tab=installs&state=unapplied").text
+    assert "ok-1" in page and "관리형 보고" in page

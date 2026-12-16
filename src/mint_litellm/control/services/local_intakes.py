@@ -23,11 +23,12 @@ from mint_litellm.control.services import package_refs, staff, staff_intakes
 from mint_litellm.types.canonical import canonical_text
 from mint_litellm.types.events import EventKind
 from mint_litellm.types.ids import new_uuid7
+from mint_litellm.types.repository import Repository
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
 NPM_PREFIX = {"github.com": "github", "gitlab.com": "gitlab", "bitbucket.org": "bitbucket"}
 API_HOSTS = ("api.github.com", "raw.githubusercontent.com", "pypi.org", "registry.npmjs.org")
-MANUAL = "커밋과 실행 명령을 직접 입력하십시오."
+PENDING = "접수 후 실행 정보를 자동으로 다시 확인합니다."
 
 
 def _fetch(url: str) -> bytes | None:
@@ -50,19 +51,14 @@ def is_local(text: str) -> bool:
     return bool(staff_intakes.repo_parts(text.strip()) or package_refs.package_ref(text))
 
 
-def _branch(url: str) -> str | None:
-    segs = [s for s in urlsplit(url).path.split("/") if s]
-    return segs[3] if len(segs) == 4 and segs[2] == "tree" else None
+def repository(url: str) -> Repository:
+    try:
+        return Repository.parse(url)
+    except ValueError:
+        raise ControlError("소스 저장소 주소와 하위 경로를 확인하십시오.") from None
 
 
-def repo_url(url: str) -> str:
-    owner, repo = staff_intakes.repo_parts(url) or (None, None)
-    if not owner:
-        raise ControlError("소스 저장소 주소(예: https://github.com/조직/저장소)를 입력하십시오.")
-    return f"https://{urlsplit(url).hostname.lower()}/{owner}/{repo}"
-
-
-def _commands(owner: str, repo: str, sha: str, files: dict) -> tuple[str, str]:
+def _commands(owner: str, repo: str, sha: str, files: dict, folder: str = "") -> tuple[str, str]:
     """(실행 명령, 안내). 명령을 못 만들면 빈 문자열."""
     base = f"https://github.com/{owner}/{repo}"
     if files.get("pyproject.toml") is not None:
@@ -73,16 +69,19 @@ def _commands(owner: str, repo: str, sha: str, files: dict) -> tuple[str, str]:
         scripts = doc.get("project", {}).get("scripts") or doc.get("tool", {}).get(
             "poetry", {}).get("scripts") or {}
         if isinstance(scripts, dict) and scripts:
-            return f"uvx --from git+{base}@{sha} {next(iter(scripts))}", ""
+            entry = next(iter(scripts))
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", entry):
+                suffix = f"#subdirectory={folder}" if folder else ""
+                return f"uvx --from git+{base}@{sha}{suffix} {entry}", ""
     if files.get("package.json") is not None:
         try:
             bins = json.loads(files["package.json"]).get("bin")
         except (ValueError, UnicodeError, AttributeError):
             bins = None
-        if bins:
+        if bins and not folder:
             return (f"npx -y github:{owner}/{repo}#{sha}",
                     "Node.js 패키지입니다. 묶음 없이 접수되며 관리자가 확인합니다.")
-    return "", "실행 명령을 찾지 못했습니다. 실행 명령을 직접 입력하십시오."
+    return "", "실행 명령을 찾지 못했습니다. " + PENDING
 
 
 def published_package(owner: str, repo: str, sha: str, fetch) -> tuple[str, str] | None:
@@ -113,7 +112,30 @@ def published_package(owner: str, repo: str, sha: str, fetch) -> tuple[str, str]
     return None
 
 
-def resolve(url: str, fetch=None) -> dict:
+def _folder_npm(source: Repository, sha: str, raw: bytes, fetch) -> dict | None:
+    """지정한 폴더의 커밋과 일치하는 공개 패키지만 사용한다."""
+    doc = json.loads(raw)
+    name, version = doc.get("name"), doc.get("version")
+    if not name or not version or not doc.get("bin") or doc.get("private"):
+        return None
+    ref = package_refs.package_ref(f"npx {name}@{version}")
+    if not ref or ref[1:] != (name, version, []):
+        return None
+    url = f"https://registry.npmjs.org/{quote(name, safe='@/')}/{quote(version)}"
+    body = fetch(url)
+    release = json.loads(body or b"{}")
+    origin = release.get("repository") or {}
+    if not isinstance(origin, dict):
+        return None
+    repo = origin.get("url", "").removeprefix("git+").removesuffix(".git")
+    if (repo.lower() != source.git.lower() or release.get("gitHead") != sha
+            or release.get("version") != version
+            or origin.get("directory", "").strip("/") != source.subdirectory):
+        return None
+    return package_refs.npm_pin(name, version, [], lambda _: body)
+
+
+def resolve(url: str, fetch=None, *, pinned: str = "") -> dict:
     """주소의 저장소·커밋·실행 명령을 알아낸다. 실패는 ``note``에 사유를 담는다."""
     fetch = fetch or _fetch
     ref = package_refs.package_ref(url)
@@ -122,28 +144,43 @@ def resolve(url: str, fetch=None) -> dict:
         if found is None:
             raise ControlError("패키지를 찾지 못했습니다. 이름과 판본을 확인하십시오.")
         return found
-    clean = repo_url(url)
-    owner, repo = staff_intakes.repo_parts(clean)
-    out = {"repo": clean, "name": staff_intakes.server_name(clean), "commit": "", "command": "",
-           "note": ""}
-    if urlsplit(clean).hostname != "github.com":
-        out["note"] = "자동 확인은 GitHub 저장소만 지원합니다. " + MANUAL
+    source = repository(url)
+    owner, repo = source.owner, source.repo
+    out = {"repo": url, "name": source.server_id(), "commit": pinned, "command": "", "note": ""}
+    if urlsplit(source.git).hostname != "github.com":
+        out["note"] = "저장소 자동 확인은 GitHub만 지원합니다."
         return out
     try:
-        meta = fetch(f"https://api.github.com/repos/{owner}/{repo}")
-        if meta is None:
-            out["note"] = "공개 저장소를 찾지 못했습니다. " + MANUAL
-            return out
-        branch = _branch(url) or json.loads(meta)["default_branch"]
-        head = fetch(f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}")
-        sha = json.loads(head)["sha"] if head else ""
+        sha = pinned
+        if not sha:
+            branch = source.branch
+            if not branch:
+                meta = fetch(f"https://api.github.com/repos/{owner}/{repo}")
+                if meta is None:
+                    out["note"] = "공개 저장소를 찾지 못했습니다. " + PENDING
+                    return out
+                branch = json.loads(meta)["default_branch"]
+            head = fetch(f"https://api.github.com/repos/{owner}/{repo}/commits/"
+                         f"{quote(branch, safe='')}")
+            sha = json.loads(head)["sha"] if head else ""
         if not COMMIT.fullmatch(sha):
-            out["note"] = "커밋을 찾지 못했습니다. " + MANUAL
+            out["note"] = "커밋을 찾지 못했습니다. " + PENDING
             return out
         out["commit"] = sha
         raw = f"https://raw.githubusercontent.com/{owner}/{repo}/{sha}/"
-        out["command"], out["note"] = _commands(owner, repo, sha, {
-            n: fetch(raw + n) for n in ("pyproject.toml", "package.json")})
+        if source.subdirectory:
+            raw += source.subdirectory + "/"
+        files = {n: fetch(raw + n) for n in ("pyproject.toml", "package.json")}
+        out["command"], out["note"] = _commands(owner, repo, sha, files, source.subdirectory)
+        if not out["command"] or out["command"].startswith("npx"):
+            if files["package.json"]:
+                npm = _folder_npm(source, sha, files["package.json"], fetch)
+                if npm:
+                    out["npm"] = npm | {"git": source.git, "commit": sha}
+                    out["command"] = ""
+                    return out
+            if source.branch:
+                return out
         if not out["command"] and (pkg := published_package(owner, repo, sha, fetch)):
             found = package_refs.resolve(("npm", pkg[0], None, []), fetch)
             if found and found.get("command"):
@@ -152,32 +189,51 @@ def resolve(url: str, fetch=None) -> dict:
     except urllib.error.HTTPError as error:
         limited = error.code in (403, 429)
         why = "GitHub 호출 한도에 걸렸습니다" if limited else "GitHub가 응답하지 않습니다"
-        out["note"] = f"{why}. " + MANUAL
-    except (OSError, ValueError, KeyError, TypeError):
-        out["note"] = "GitHub에 연결하지 못했습니다. " + MANUAL
+        out["note"] = f"{why}. " + PENDING
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        out["note"] = "저장소 정보를 가져오지 못했습니다. " + PENDING
     return out
+
+
+def resolve_pending(spec: dict, fetch=None) -> dict:
+    """입력과 선언 권한은 유지하고, 처음 확인한 커밋만 검사·실행 대상으로 삼는다."""
+    url = spec["source_url"]
+    source = repository(url)
+    found = resolve(url, fetch=fetch, pinned=spec.get("version", ""))
+    updated = {**spec, **source.fields(), "git": source.git, "name": source.repo}
+    if found.get("npm"):
+        return {**updated, **found["npm"]}
+    if found.get("kind") == "npm":
+        npm = package_refs.npm_spec(found["command"], found["commit"], fetch or _fetch)
+        return {**spec, **npm} if npm else spec
+    if found["commit"]:
+        updated["version"] = found["commit"]
+    if found["command"]:
+        updated.update(_spec(url, found["commit"], found["command"]))
+    return updated
 
 
 def _spec(url: str, commit: str, command: str) -> dict:
     """실행 명령을 신청 명세로 바꾼다. 이 저장소의 이 커밋을 가리키는 두 형태만 받는다."""
-    base = repo_url(url)
-    owner, repo = staff_intakes.repo_parts(base)
+    source = repository(url)
+    base, owner, repo = source.git, source.owner, source.repo
+    suffix = f"#subdirectory={source.subdirectory}" if source.subdirectory else ""
     host = urlsplit(base).hostname
     try:
         tokens = shlex.split(command)
     except ValueError:
         tokens = []
-    spec = {"git": base, "name": repo, "version": commit, "extras": []}
+    spec = {"git": base, "name": repo, "version": commit, "extras": [], **source.fields()}
     if tokens[:1] == ["uvx"] and len(tokens) >= 4 and tokens[1] == "--from" and tokens[2] in (
-            f"git+{base}@{commit}", f"git+{base}.git@{commit}"):
+            f"git+{base}@{commit}{suffix}", f"git+{base}.git@{commit}{suffix}"):
         return {**spec, "index": "git", "command": tokens[3], "argv": tokens[4:]}
     prefix = NPM_PREFIX.get(host)
-    if tokens[:1] == ["npx"] and prefix:
+    if tokens[:1] == ["npx"] and prefix and not source.subdirectory:
         rest = tokens[2:] if tokens[1:2] == ["-y"] else tokens[1:]
         if rest[:1] == [f"{prefix}:{owner}/{repo}#{commit}"]:
             # 레지스트리 출처가 아니라 커밋 출처이다(npm 출처는 이름@판본과 무결성 해시로 받는다).
             return {**spec, "index": "git", "command": repo, "argv": rest[1:]}
-    example = f"uvx --from git+{base}@{commit} 실행이름"
+    example = f"uvx --from git+{base}@{commit}{suffix} 실행이름"
     raise ControlError(f"실행 명령은 이 커밋을 가리키는 `{example}` 형태여야 합니다.")
 
 
@@ -188,10 +244,15 @@ def build_payload(form: dict, fetch=None) -> dict:
     name = (str(form.get("name", "")).strip() or staff_intakes.server_name(url)).replace("-", "_")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_]{0,127}", name):
         raise ControlError("이름은 영문·숫자·밑줄만 사용하며 영문·숫자로 시작해야 합니다.")
-    if not command:
-        raise ControlError("실행 명령을 입력하십시오.")
     spec = None
-    if command.startswith("uvx") and "git+" not in command and not staff_intakes.repo_parts(url):
+    if not command and staff_intakes.repo_parts(url) and (not commit or form.get("pending")):
+        source = repository(url)
+        spec = {"index": "repository", "source_url": source.source_url}
+        if COMMIT.fullmatch(commit):
+            spec["version"] = commit
+    elif not command:
+        raise ControlError("실행 명령을 입력하십시오.")
+    elif command.startswith("uvx") and "git+" not in command and not staff_intakes.repo_parts(url):
         spec = package_refs.pypi_spec(command, str(form.get("commit", "")).strip())
         if spec is None:
             raise ControlError("실행 명령은 `uvx 패키지==판본` 형태이고 판본이 같아야 합니다.")
@@ -260,8 +321,8 @@ def submit_operator(ctx, user: str, form: dict, owner: str | None = None) -> tup
 
             base = revisions.current(conn, ctx.instance_id, sid)
             same = base and all((base["pack_spec"] or {}).get(k) == spec.get(k)
-                                for k in ("index", "name", *(("git",) if spec["index"] == "git"
-                                                             else ())))
+                                for k in ("index", "name", "branch", "subdirectory",
+                                          *(("git",) if spec["index"] == "git" else ())))
             if same:  # 같은 출처의 다른 판본: 판 갱신 신청(같은 판본이면 아래에서 거절)
                 made = revisions.create(ctx, sid, spec["version"], requested_by=user)
                 if made:

@@ -420,3 +420,36 @@ def test_a_server_wide_negative_state_blocks_the_whole_server():
     doc = offline_policy_doc(None, [], [], (), datetime(2026, 11, 26, tzinfo=UTC),
                              whole=["suspended-srv", "ended-srv"])
     assert doc["blocked"] == {"ended-srv": ["*"], "suspended-srv": ["*"]}
+
+
+
+def test_an_install_failure_cannot_set_managed_status_or_renew_a_key(tmp_path, stored, monkeypatch):
+    failures = []
+
+    async def failed(self, instance_id, key_token, reason):
+        failures.append((key_token, reason))
+        return key_token == KEY
+
+    monkeypatch.setattr(FakeDatabase, "install_failed", failed, raising=False)
+    client, _ = build(tmp_path)
+    body = report(action="failed", mode="none", install_failure="permission")
+    assert post(client, REPORT, body).json() == {"recorded": True}
+    assert failures == [(KEY, "permission")] and not stored
+    assert post(client, REPORT, body | {"mode": "managed"}).status_code == 422
+    assert post(client, REPORT, body | {"install_failure": "raw details"}).status_code == 422
+    assert (
+        post(client, REPORT, body, headers={"Authorization": "Bearer sk-other"}).status_code == 404
+    )
+
+
+def test_receipt_store_failure_preserves_approved_use_and_legacy_response(
+    tmp_path, stored, monkeypatch
+):
+    async def fail(self, *args):
+        raise TimeoutError
+
+    monkeypatch.setattr(FakeDatabase, "install_receipt", fail, raising=False)
+    client, _ = build(tmp_path)
+    body = report(capabilities=["receipt"], receipt={"policy": "a" * 64})
+    assert post(client, REPORT, body).json() == {"recorded": True, "renewed": False, "retired": []}
+    assert len(stored) == 1

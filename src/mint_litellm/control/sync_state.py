@@ -21,6 +21,7 @@ import psycopg
 from mint_litellm.control.alerts import raise_alert
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.types.canonical import credential_scope, sha256
+from mint_litellm.types.contracts import open_approval
 from mint_litellm.types.ids import new_uuid7
 
 ACTOR = "mint-worker"
@@ -129,25 +130,89 @@ def pin_satisfied(
     return bool(row and row["observed"] is True and row["applied_sha256"] == sha256(expected))
 
 
+# 조직 승인만 팀에 투영한다. 팀에는 구성원에게 필요한 서버의 합집합을 주고,
+# 각 키와 플러그인에서는 그 사람에게 적용되는 조직 하나만 쓴다.
+_TEAM_ORGS = """
+WITH known(team_id, user_id) AS (
+    SELECT subject_id, NULL::text FROM mint.org_bindings
+      WHERE instance_id = %(iid)s AND subject_type = 'team'
+    UNION SELECT team_id, user_id FROM mint.endpoint_installs
+      WHERE instance_id = %(iid)s AND revoked_at IS NULL
+    UNION SELECT team_id, user_id FROM mint.endpoint_apps
+      WHERE instance_id = %(iid)s AND revoked_at IS NULL AND expires_at > now()
+    UNION SELECT jsonb_array_elements_text(team_ids), user_id FROM mint.directory_users
+      WHERE instance_id = %(iid)s AND gone_at IS NULL
+), member AS (
+    SELECT DISTINCT team_id, mint.subject_org(%(iid)s,team_id,user_id) AS org_id
+    FROM known WHERE team_id IS NOT NULL
+)
+SELECT DISTINCT m.team_id, a.id, a.server_id, a.tools, a.status, a.basis
+FROM member m
+JOIN mint.orgs o ON o.instance_id = %(iid)s AND o.org_id = m.org_id AND o.status = 'active'
+JOIN mint.approvals a ON a.instance_id = o.instance_id AND a.org_id = o.org_id
+JOIN mint.usage_relations r ON r.id = a.relation_id AND r.status = 'active'
+JOIN mint.servers s ON s.instance_id = a.instance_id AND s.server_id = a.server_id
+WHERE a.scope_type = 'org' AND a.scope_id = o.org_id AND a.status = 'active'
+  AND a.valid_from <= now() AND a.valid_until > now() AND a.recert_held_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM mint.denials d WHERE d.instance_id = a.instance_id
+      AND d.scope_type = 'org' AND d.scope_id = a.org_id AND d.lifted_at IS NULL
+      AND d.tools IS NULL AND (d.server_id IS NULL OR d.server_id = a.server_id))
+  AND s.identity_kind = 'remote' AND s.status IN ('approved','suspended')
+"""
+
+
+def org_team_targets(conn, instance_id: str) -> list[str]:
+    """현재 필요한 팀과 이전 동기화의 철회 대상을 함께 구한다."""
+    return [
+        row["team_id"]
+        for row in fetchall(
+            conn,
+            "SELECT team_id FROM (" + _TEAM_ORGS + ") assigned UNION"
+            " SELECT target_id FROM mint.litellm_grants WHERE instance_id = %(iid)s"
+            " AND target_type = 'team' AND observed IS NOT NULL AND server_id IN"
+            " (SELECT server_id FROM mint.approvals WHERE instance_id = %(iid)s"
+            " AND scope_type = 'org') ORDER BY 1",
+            {"iid": instance_id},
+        )
+    ]
+
+
 def desired_for_target(
-    conn: psycopg.Connection, instance_id: str, scope_type: str, scope_id: str
+    conn: psycopg.Connection, instance_id: str, scope_type: str, scope_id: str,
+    current: dict | None = None,
 ) -> Desired:
     """대상(키·팀)의 활성 승인과, 고정이 맞는 대기 승인에서 원하는 서버·도구를 계산한다.
 
     활성 승인은 지금 유효 기간 안일 때만 센다(기간 밖의 권한을 LiteLLM에 열어 두지 않는다).
     """
+    team = scope_id if scope_type == "team" else (current or {}).get("team_id")
+    user = (current or {}).get("user_id") if scope_type == "key" else None
     rows = fetchall(
         conn,
-        "SELECT a.id, a.server_id, a.tools, a.status,"
-        " (a.basis->>'intake_id' IS NOT NULL OR '*' = ANY (a.tools)) AS open_tools"
+        "WITH member AS (SELECT mint.subject_org(%s, %s, %s) AS org_id)"
+        " SELECT a.id, a.server_id, a.tools, a.status, a.basis"
         " FROM mint.approvals a"
         " JOIN mint.servers s ON s.instance_id = a.instance_id AND s.server_id = a.server_id"
+        " JOIN mint.orgs o ON o.instance_id = a.instance_id AND o.org_id = a.org_id"
+        " JOIN mint.usage_relations r ON r.id = a.relation_id AND r.status = 'active'"
+        " CROSS JOIN member m"
         " WHERE a.instance_id = %s AND a.scope_type = %s AND a.scope_id = %s"
+        " AND (m.org_id IS NULL OR m.org_id = a.org_id) AND o.status = 'active'"
+        " AND a.recert_held_at IS NULL"
+        " AND NOT EXISTS (SELECT 1 FROM mint.denials d WHERE d.instance_id = a.instance_id"
+        "   AND d.scope_type = 'org' AND d.scope_id = a.org_id AND d.lifted_at IS NULL"
+        "   AND d.tools IS NULL AND (d.server_id IS NULL OR d.server_id = a.server_id))"
         " AND s.identity_kind = 'remote' AND ("  # 로컬 서버는 LiteLLM 권한으로 옮기지 않는다
         " (a.status = 'active' AND a.valid_from <= now() AND a.valid_until > now())"
         " OR (a.status = 'pending' AND a.valid_until > now()))",
-        (instance_id, scope_type, scope_id),
+        (instance_id, team, user, instance_id, scope_type, scope_id),
     )
+    if scope_type == "team":
+        rows.extend(fetchall(
+            conn, _TEAM_ORGS + " AND m.team_id = %(team)s",
+            {"iid": instance_id, "team": scope_id},
+        ))
     servers: set[str] = set()
     tools: dict[str, set[str]] = {}
     open_servers: set[str] = set()  # 모든 도구를 허용하는 승인이 있는 서버: 도구 제한을 걸지 않는다
@@ -156,7 +221,7 @@ def desired_for_target(
         if row["status"] == "pending" and not pin_satisfied(conn, instance_id, row["server_id"]):
             continue
         servers.add(row["server_id"])
-        if row["open_tools"]:
+        if open_approval(row):
             open_servers.add(row["server_id"])
         tools.setdefault(row["server_id"], set()).update(row["tools"])
         ids.append(str(row["id"]))

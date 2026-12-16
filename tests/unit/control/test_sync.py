@@ -952,6 +952,8 @@ def test_an_allow_all_keys_that_cannot_be_closed_raises_a_divergence(admin, fake
     drain(worker)
     [alert] = alerts(admin, "sync_divergence")
     assert alert["subject"]["reason"] == "allow_all_keys_still_enabled"
+    assert alert["count"] == 1
+    assert len(fake.writes()) == 1
     fake.ignore_allow_all_keys = False
     fake.fail_writes["/v1/mcp/server"] = 403
     reconcile(admin)
@@ -964,6 +966,17 @@ def test_an_allow_all_keys_that_cannot_be_closed_raises_a_divergence(admin, fake
     drain(worker)
     assert fake.servers["srv-1"]["allow_all_keys"] is False
     assert alerts(admin, "sync_divergence")[0]["status"] == "resolved"
+
+
+def test_reconcile_closes_all_keys_even_before_an_approval_starts(admin, fake, worker):
+    add_server(admin)
+    fake.add_server("srv-1")
+    fake.servers["srv-1"]["allow_all_keys"] = True
+    add_approval(admin, "user", "u1", valid_from="now() + interval '1 hour'")
+    reconcile(admin)
+    drain(worker)
+    assert fake.servers["srv-1"]["allow_all_keys"] is False
+    assert len(fake.writes()) == 1
 
 
 def test_empty_call_limits_are_filled_and_operator_values_are_kept(admin, fake, worker):
@@ -1391,3 +1404,45 @@ def test_a_visible_address_change_leaves_the_same_observation_the_gateway_would(
                              " WHERE server_id = 'srv-1'")
     assert server["deployment_drift"] is True
     assert server["deployment_drift_fields"] == ["url_sha256"]
+
+
+def test_org_projection_keeps_direct_team_permissions_through_revocation(admin, fake, worker):
+    add_server(admin, status="approved")
+    fake.add_server("srv-1")
+    fake.add_team("shared", servers=["external"], tools={"external": ["keep"]})
+    admin.execute(
+        "INSERT INTO mint.org_bindings(id,instance_id,org_id,subject_type,subject_id,created_by)"
+        " VALUES (gen_random_uuid(),%s,'acme','team','shared','root')", (INSTANCE,)
+    )
+    approval = add_approval(admin, "org", "acme", tools=("*",))
+    enqueue(admin, "kit_key_sync", "all")
+    drain(worker)
+    assert fake.permission("team", "shared") == (["external", "srv-1"], {"external": ["keep"]})
+    approvals_domain.revoke(make_ctx(admin), approval, "회수", False)
+    drain(worker)
+    assert fake.permission("team", "shared") == (["external"], {"external": ["keep"]})
+
+
+def test_suspending_under_a_direct_grant_preserves_a_team_owners_rights(admin, fake, worker):
+    from mint_litellm.control.services import denials
+
+    add_server(admin, status="approved")
+    fake.add_server("srv-1")
+    fake.add_team("shared", servers=["external"], tools={"external": ["keep"]})
+    admin.execute(
+        "INSERT INTO mint.org_bindings(id,instance_id,org_id,subject_type,subject_id,created_by)"
+        " VALUES (gen_random_uuid(),%s,'acme','team','shared','root')", (INSTANCE,)
+    )
+    add_approval(admin, "team", "shared", tools=("*",))
+    add_approval(admin, "org", "acme", tools=("*",))
+    enqueue(admin, "kit_key_sync", "all")
+    drain(worker)
+    granted = (["external", "srv-1"], {"external": ["keep"]})
+    assert fake.permission("team", "shared") == granted
+    denial = denials.deny(make_ctx(admin), scope_type="org", scope_id="acme", server_id="srv-1",
+                          tools=None, reason="점검", org_id="acme")
+    drain(worker)
+    assert fake.permission("team", "shared") == (["external"], {"external": ["keep"]})
+    denials.lift(make_ctx(admin), denial)
+    drain(worker)
+    assert fake.permission("team", "shared") == granted

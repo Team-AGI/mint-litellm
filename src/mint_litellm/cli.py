@@ -1323,7 +1323,7 @@ _DECISION = [
     _INTAKE_ID,
     _a("--reason", help="결정 사유(거절·예외는 필수)"),
     _a("--valid-until", type=_when, help="승인 유효 기간의 끝(기본 90일, 고위험 도구·예외는 30일)"),
-    _a("--scope", choices=["key", "user", "team"], help="승인 범위(기본: 책임자 사용자)"),
+    _a("--scope", choices=["key", "user", "team", "org", "all"], help="승인 범위(기본: 신청자)"),
     _a("--scope-id", help="승인 범위의 식별자(기본: 책임자)"),
     _a("--team", help="이용 관계의 팀"),
     _a("--allowed-host", action="append", help="승인 목적지 호스트(반복 가능)"),

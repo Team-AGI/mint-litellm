@@ -245,13 +245,41 @@ class TestStateStage:
         assert outcome.allowed
         assert outcome.snapshot.principal.org_source.value == "user"
 
-    def test_a_team_binding_wins_over_a_user_binding(self, tmp_path):
+    def test_a_user_binding_wins_within_a_shared_team(self, tmp_path):
         snap = snapshot(
             bindings={(SubjectType.TEAM, "t1"): "org1", (SubjectType.USER, "u1"): "org2"},
             org_status={"org1": OrgStatus.ACTIVE, "org2": OrgStatus.ACTIVE},
         )
         outcome = decide(harness(tmp_path, snap))
-        assert outcome.snapshot.principal.org_id == "org1"
+        assert outcome.snapshot.principal.org_id == "org2"
+        assert code(outcome) == "MINT-ORG-BOUNDARY"
+
+    def test_same_session_loses_the_old_organization_even_in_observe_mode(self, tmp_path):
+        snap = snapshot(
+            approvals=(approval(scope_type="org", scope_id="org1"),),
+            settings=SettingsRow(mode=Mode.OBSERVE), org_restricted=True,
+        )
+        h = harness(tmp_path, snap, cfg=config(tmp_path, mode_ceiling=Mode.OBSERVE))
+        assert decide(h).allowed
+        h.snapshots.snap = replace(
+            snap, bindings={(SubjectType.USER, "u1"): "org2"}, approvals=(),
+            org_status={"org2": OrgStatus.ACTIVE},
+        )
+        assert code(decide(h)) == "MINT-ORG-BOUNDARY"
+        h.snapshots.snap = replace(
+            h.snapshots.snap, approvals=(approval(org_id="org2", scope_type="user", scope_id="u1"),)
+        )
+        assert decide(h).allowed
+
+    def test_org_suspension_takes_precedence_over_personal_rights_until_lifted(self, tmp_path):
+        snap = snapshot(approvals=(approval(scope_type="user", scope_id="u1"),))
+        h = harness(tmp_path, snap)
+        assert decide(h).allowed
+        pause = denial(scope_type="org", scope_id="org1", org_id="org1")
+        h.snapshots.snap = replace(snap, denials=(pause,))
+        assert code(decide(h)) == "MINT-DENIED"
+        h.snapshots.snap = snap
+        assert decide(h).allowed
 
     def test_only_out_of_organization_approvals_is_a_boundary_stop(self, tmp_path):
         snap = snapshot(approvals=(approval(org_id="org2"),))

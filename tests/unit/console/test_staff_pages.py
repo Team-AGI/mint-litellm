@@ -705,9 +705,18 @@ def test_the_download_hands_out_a_kit_with_the_users_own_key_and_the_approved_se
     config = unpack(response)
     (user, team, alias), (mcp_user, mcp_team, mcp_alias) = kits.issuer.made
     assert (user, team) == (STAFFER, "team-a") and config["key"] == f"sk-kit-{alias}"
-    # 게이트웨이 MCP 전용 키는 같은 사용자·팀에 결속되고 별칭만 표에 남는다.
+    # 게이트웨이 MCP 전용 키는 같은 사용자·팀에 결속되고 설치 키로만 복원된다.
     assert (mcp_user, mcp_team) == (STAFFER, "team-a") and mcp_alias.startswith("mint-kit-mcp-")
-    assert config["gateway_key"] == f"sk-kit-{mcp_alias}"
+    assert "gateway_key" not in config and config["gateway_relay"]
+    from mint_litellm.endpoint import relay
+
+    ((sealed, token),) = kits.query(
+        "SELECT mcp_key_sealed, mcp_key_token FROM mint.endpoint_installs"
+    )
+    assert token == token_of(f"sk-kit-{mcp_alias}")
+    assert relay.recover(kits.config.instance_id, config["key"], sealed, token) == (
+        f"sk-kit-{mcp_alias}"
+    )
     assert config["gateway"] == {"name": "litellm_gateway", "url": "https://mint.test/mcp"}
     assert kits.query("SELECT mcp_key_alias FROM mint.endpoint_installs") == [(mcp_alias,)]
     assert config["decide_url"] == "https://mint.test" and list(config["servers"]) == ["local-1"]

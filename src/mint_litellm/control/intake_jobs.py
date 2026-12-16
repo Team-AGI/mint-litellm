@@ -6,10 +6,12 @@ LiteLLM 읽기·쓰기는 모두 제어 평면 클라이언트(``JobContext.lite
 """
 
 import json
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from psycopg import Error as DatabaseError
 from psycopg.types.json import Jsonb
 
 from mint_litellm.control import alerts, inspection, packs, reputation, source_scan
@@ -21,7 +23,7 @@ from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import ControlError
 from mint_litellm.control.jobs import CURRENT_FAILED_SQL, JobContext
 from mint_litellm.control.litellm_admin import LiteLLMError
-from mint_litellm.control.services import evidence, intakes
+from mint_litellm.control.services import evidence, intakes, local_intakes
 from mint_litellm.control.services import intake_inspections as inspections
 from mint_litellm.control.services.base import enqueue_job, transact
 from mint_litellm.types.exec_contract import ExecContract
@@ -31,7 +33,7 @@ from mint_litellm.types.jobs import intake_run_job_key, intake_winpack_job_key
 POLL_LIMIT = 500
 PACK_PYTHON = "3.12"
 # 시간이 지나면 풀릴 수 있는 묶음 실패(기본 저장소 미등록, 네트워크·의존 판본 해석 실패)
-RETRYABLE_PACK_REASONS = ("PACK_INDEX_NOT_ALLOWED", "PACK_RESOLVE_FAILED")
+RETRYABLE_PACK_REASONS = ("PACK_INDEX_NOT_ALLOWED", "PACK_RESOLVE_FAILED", "REPOSITORY_PENDING")
 PACK_RETRIES = intakes.RETRY_LIMIT  # 5분 간격으로 약 1시간
 START_FAILED_REASONS = intakes.START_FAILED_REASONS
 DEFAULT_LOCAL_PYTHON = "/usr/bin/python3"
@@ -387,6 +389,26 @@ def _record_npm(job: JobContext, ctx: Context, contract: dict, spec: dict) -> di
     return document
 
 
+def _resolve_repository(ctx: Context, contract: dict) -> dict:
+    """해석 중인 후보만 갱신한다. 확정된 실행 계약과 원본 신청 지문은 바꾸지 않는다."""
+    spec = contract["pack_spec"]
+    try:
+        updated = local_intakes.resolve_pending(spec)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, ControlError):
+        return spec
+    if updated == spec:
+        return spec
+    with transact(ctx):
+        saved = fetchone(
+            ctx.conn,
+            "UPDATE mint.deployment_contracts SET pack_spec = %s"
+            " WHERE instance_id = %s AND id = %s AND status = 'candidate' AND pack_spec = %s"
+            " AND exec_contract IS NULL RETURNING pack_spec",
+            (Jsonb(updated), ctx.instance_id, contract["id"], Jsonb(spec)),
+        )
+    return saved["pack_spec"] if saved else spec
+
+
 def _run_local_checks(job: JobContext, ctx: Context, row: dict, attempt: int) -> None:
     """단말 출처 신청의 검사. 이름·인자 수 위반만 거절이고 나머지 실패는 판별 불가이다."""
     server_id = row["server_id"]
@@ -394,6 +416,11 @@ def _run_local_checks(job: JobContext, ctx: Context, row: dict, attempt: int) ->
         allowlist_domain.ensure_defaults(ctx)
     contract = intakes.deployment_candidate(job.conn, job.instance_id, server_id)
     spec = contract and contract.get("pack_spec")
+    if spec and spec.get("index") == "repository" and not intakes.existing_check(
+        job.conn, job.instance_id, row["id"], "exec_shape", attempt
+    ):
+        spec = _resolve_repository(ctx, contract)
+    resolving = spec and spec.get("index") == "repository"
     data = job.policy_data.get(job.conn, job.instance_id) if job.policy_data else None
     allowlists = _allowlists(job, row["org_id"])
     pack: tuple[str, dict] | None = None
@@ -403,6 +430,35 @@ def _run_local_checks(job: JobContext, ctx: Context, row: dict, attempt: int) ->
     inventory: dict | None = None
     scanned: dict | None = None  # 코드 검사 결과(악성 코드 검사가 같은 검사 결과를 쓴다)
     malicious: list[dict] = []
+
+    def scan() -> None:
+        nonlocal scanned
+        if scanned is not None:
+            return
+        request = source_scan.scan_request(spec, pack)
+        if request:
+            request["tool_markers"] = [*(data.markers if data else ()), *checks.BUILTIN_MARKERS]
+            try:
+                scanned = source_scan.request_scan(request, wait=job.checkpoint)
+            except (OSError, ValueError):
+                scanned = None
+            if not isinstance(scanned, dict):
+                scanned = {"status": "error", "reason": "SCANNER_UNAVAILABLE"}
+            key = f"tool_scan_incomplete:{server_id}"[:512]
+            try:
+                with transact(ctx):
+                    if scanned.get("static_incomplete") or (
+                        scanned.get("status") != "ok" and "static_tools" not in scanned
+                    ):
+                        alerts.raise_alert(
+                            job.conn, job.instance_id, kind="tool_scan_incomplete",
+                            severity="medium", dedup_key=key,
+                            subject={"server_id": server_id, "intake_id": str(row["id"])},
+                        )
+                    elif "static_tools" in scanned:
+                        alerts.resolve(job.conn, job.instance_id, key)
+            except DatabaseError:
+                logging.getLogger(__name__).warning("도구 선언 검사 경보 기록 실패")
 
     def flush() -> None:
         bound = intakes.contract_binding(job.conn, job.instance_id, server_id)
@@ -424,8 +480,15 @@ def _run_local_checks(job: JobContext, ctx: Context, row: dict, attempt: int) ->
             if done["result"] == "fail" and name not in checks.SUPPLY_CHECKS:
                 return
             continue
-        if name == "exec_shape":
+        if name in ("pack_build", "inspection"):
+            # 저장소는 묶음 빌드 전에, 휠은 빌드 뒤 최초 실행 전에 읽는다.
+            scan()
+        if resolving and name in ("exec_shape", "pack_build"):
+            out = checks.Outcome("indeterminate", "REPOSITORY_PENDING", "repository:resolve")
+        elif name == "exec_shape":
             out = checks.exec_shape(spec)
+            if spec and spec.get("source_url"):
+                out.inputs["resolved_sha256"] = checks.sha256_hex(checks.jcs(spec))
         elif name == "pack_build" and npm:
             try:
                 _record_npm(job, ctx, contract, spec)
@@ -463,9 +526,7 @@ def _run_local_checks(job: JobContext, ctx: Context, row: dict, attempt: int) ->
                 inventory = source_scan.npm_inventory(spec)
             out = source_scan.sbom_outcome(pack and pack[1], inventory)
         elif name in ("code_scan", "malware_scan"):
-            request = source_scan.scan_request(spec, pack)
-            if scanned is None and request:
-                scanned = source_scan.request_scan(request, wait=job.checkpoint)
+            scan()
             out = (source_scan.code_outcome(scanned) if name == "code_scan"
                    else source_scan.malware_outcome(scanned, malicious))
         elif name == "dependency_vulns":

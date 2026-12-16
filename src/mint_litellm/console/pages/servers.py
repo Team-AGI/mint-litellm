@@ -15,7 +15,7 @@ from mint_litellm.console.core import Actor, page_actor, require_csrf
 from mint_litellm.console.labels import Status
 from mint_litellm.console.pages import intake_submission
 from mint_litellm.console.pages.common import act, person_label, person_names, server_display
-from mint_litellm.console.templating import local_time, render
+from mint_litellm.console.templating import is_root, local_time, render
 from mint_litellm.control import intake_checks, source_scan, stage2_config, usage_reader
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import AdminCode, AdminError, ControlError
@@ -390,6 +390,8 @@ def tool_control(
     tool: str = Form(""),
     user: str = Form(""),
     action_type: str = Form(""),
+    intake_id: str = Form(""),
+    denial_id: str = Form(""),
     reason: str = Form(""),
     next: str = Form(""),
     actor: Actor = Depends(page_actor),
@@ -406,6 +408,8 @@ def tool_control(
                 tools=[tool] if tool else None, reason=reason.strip() or "관리자 차단",
                 org_id=None, action_types=[action_type] if action_type else None,
             )
+        elif operation == "retarget":
+            denial_service.retarget(actor.ctx, intake_id, server_id, denial_id, tool)
         elif operation == "unblock":
             for d in reads.denials(actor.conn, actor.instance, active_only=True):
                 if (
@@ -423,7 +427,8 @@ def tool_control(
         else:
             raise ValueError(operation)
 
-    ok = {"block": "denied", "unblock": "lifted"}.get(operation, "review_changed")
+    ok = {"block": "denied", "unblock": "lifted", "retarget": "denied"}.get(
+        operation, "review_changed")
     return act(
         actor, action, ok, back,
         lambda **kw: server_page(request, actor, server_id, tab="contract", **kw),
@@ -934,7 +939,7 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
                 "value": "—" if waiting else value, "more": [] if waiting else more or [],
                 "link": link}
 
-    repo = src.get("repo") or ""
+    repo = (pack or {}).get("source_url") or src.get("repo") or ""
     owner = REPO_OWNER.search(repo)
     host = re.sub(r"^\w+://([^/:]+).*$", r"\1", url or "") if url else ""
     who = f"{owner[1]}/{owner[2]}" if owner else (repo or host or "—")
@@ -1051,6 +1056,40 @@ def tool_calls(tools: list[dict], seen: list[dict], counted: bool) -> list[dict]
                     "note": "계약 밖", "extra": True} for t in seen if t["tool"] not in known]
 
 
+def review_tools(checks: list[dict]) -> tuple[list[dict], list[dict]]:
+    """실행 목록과 소스 선언은 출처를 분리하고, 비교할 수 있는 항목만 대조한다."""
+    by = {c["check"]: c.get("inputs") or {} for c in checks}
+    static = by.get("code_scan", {}).get("static_tools", [])
+    actual = by.get("description_scan", {}).get("runtime_tools", [])
+    runtime = {tool["name"]: tool for tool in actual}
+    declared = {tool["name"] for tool in static}
+
+    def state(tool: dict) -> str:
+        if not actual:
+            return "실행 목록 미확인"
+        other = runtime.get(tool["name"])
+        if not other:
+            return "소스에서만 확인"
+        if tool.get("arguments") != other.get("arguments"):
+            return "입력 이름 차이"
+        if tool.get("description_sha256") != other.get("description_sha256"):
+            return "설명 차이"
+        return "이름·설명·입력 이름 일치"
+
+    return (
+        [dict(tool, comparison=state(tool)) for tool in static],
+        [
+            dict(
+                tool,
+                comparison="실행 목록에서만 확인"
+                if static and tool["name"] not in declared
+                else "",
+            )
+            for tool in actual
+        ],
+    )
+
+
 def intake_page(
     request: Request,
     actor: Actor,
@@ -1090,10 +1129,13 @@ def intake_page(
     evidence = evidence_service.show(actor.ctx, "intake", intake_id)
     needed = [e for e in evidence if e["gate"] == "approve"]
     lacking = [e["label"] for e in needed if e["state"] in ("missing", "expired")]
-    risk = {
-        g: sum(1 for t in tools if t["risk_grade"] == g)
-        for g in ("low", "medium", "high", "critical")
-    }
+    static_tools, runtime_tools = review_tools(checks)
+    levels = ("low", "medium", "high", "critical")
+    grades = {t["tool"]: t["risk_grade"] for t in tools if t["risk_grade"] in levels}
+    for tool in (*static_tools, *runtime_tools):
+        prior = grades.get(tool["name"], "low")
+        grades[tool["name"]] = max(prior, tool["risk"], key=levels.index)
+    risk = {g: sum(v == g for v in grades.values()) for g in levels}
     status_now = intake["status"]
     if actor.role == "viewer":
         next_step = None
@@ -1155,7 +1197,14 @@ def intake_page(
         "source": source_view(intake, checks, pack, url, provider_blocked)
         if tab == "source" else None,
         "stuck": stuck and {**stuck, "index": key_stage},
+        "static_tools": static_tools,
+        "runtime_tools": runtime_tools,
         "tool_rows": tool_calls(tools, seen, approved),
+        "block_choices": sorted(
+            {t["tool"] for t in tools} | {t["name"] for t in (*static_tools, *runtime_tools)}
+        ),
+        "mismatches": denial_service.mismatches(actor.ctx, intake_id, intake["server_id"])
+        if approved and local and actor.role == "admin" else [],
         "delivery": delivery,
         "seen": seen,
         "i": intake,
@@ -1204,8 +1253,11 @@ def intake_page(
                           " jsonb_array_elements_text(team_ids) AS t"
                           " WHERE instance_id = %s AND gone_at IS NULL GROUP BY t ORDER BY 2",
                           (actor.instance,)),
-        "default_target": "" if intake.get("source") == "operator" else (
-            intake.get("owner_user_id") or intake.get("requested_by") or ""),
+        "active_orgs": [o for o in reads.orgs(actor.conn, actor.instance)
+                        if o["status"] == "active"],
+        "default_target": "" if intake.get("source") == "operator" and not is_root(actor) else (
+            intake.get("owner_user_id") or intake.get("requested_by")
+            or (actor.ctx.operator.user_id if is_root(actor) else "")),
         "progress": intake_progress(intake, lacking, checks, hold is not None, cause is not None,
                                  len(seen)),
         "cause": cause,
@@ -1314,7 +1366,9 @@ def repo_intake(request: Request, actor: Actor, form: dict):
                     "server_url": found.get("url") or form["server_url"]}
         except ControlError as error:
             return intake_new_page(request, actor, form, error=str(error), status=422)
-        return intake_new_page(request, actor, form)
+        if form["command"] or not form["url"].startswith("https://"):
+            return intake_new_page(request, actor, form)
+        form["pending"] = True
     target = {}
 
     def action():
@@ -1444,20 +1498,23 @@ def decide_intake(
     scope_type: str = Form("user"),
     scope_id: str = Form(""),
     narrow_network: str = Form(""),
+    blocked_tools: list[str] = Form([]),
     narrow_files: str = Form(""),
     narrow_file_access: list[str] = Form([]),
     actor: Actor = Depends(page_actor),
 ):
     def action():
+        org_choice = scope_type.startswith("org:")
         body = api.IntakeDecisionBody(
+            blocked_tools=blocked_tools or None,
             narrow_network="none" if narrow_network == "none" else None,
             narrow_file_access=narrow_file_access if narrow_files else None,
             state_version=state_version,
             decision=decision,
             reason=reason or ("관리자 거부" if decision == "reject" else None),
             valid_days=valid_days,
-            scope_type=scope_type,
-            scope_id=scope_id or None,
+            scope_type="org" if org_choice else scope_type,
+            scope_id=(scope_type[4:] or None) if org_choice else (scope_id or None),
         )
         (api.hold_exception if decision == "except" else api.decide_intake)(
             actor, intake_id, body)
@@ -1479,6 +1536,7 @@ def decide_intake(
             actor,
             intake_id,
             decision_form={
+                "blocked_tools": blocked_tools,
                 "reason": reason,
                 "valid_days": valid_days,
                 "scope_type": scope_type,

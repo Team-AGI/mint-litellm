@@ -58,6 +58,7 @@
 {% for o in system_accounts %}<tr><td>{{ o.name }}</td><td class="nowrap">{{ o.expires_at | when }}</td></tr>{% endfor %}
 </tbody></table>{% endif %}
 {% elif tab == 'orgs' %}
+{% if actor.role == 'admin' %}<a href="/orgs" class="button">구성원 및 사용 범위 관리</a>{% endif %}
 {% if orgs %}
 <table><thead><tr><th>식별자</th><th>이름</th><th>상태</th><th class="num">연결</th><th class="num">이용 관계</th><th></th></tr></thead><tbody>
 {% for o in orgs %}<tr><td>{{ o.org_id }}</td><td>{{ o.name }}</td><td>{{ m.badge(L.ORG, o.status) }}</td><td class="num">{{ o.bindings }}</td><td class="num">{{ o.relations }}</td>

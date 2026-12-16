@@ -102,8 +102,10 @@ def build_kit(
     if gateway_key:
         # 관리형 단말의 하네스가 LiteLLM 게이트웨이 MCP를 쓰게 하는 사용자 결속 MCP 전용 키.
         config["gateway"] = {"name": GATEWAY_NAME, "url": decide_url.rstrip("/") + "/mcp"}
-        config["gateway_key"] = gateway_key
+        config["gateway_relay"] = True
     members = [(name, _text(path), mode) for name, path, mode in (*LAUNCHERS[platform], *PROGRAMS)]
+    if gateway_key:
+        members.append(("gateway.key", gateway_key.encode(), 0o600))
     members.append(("kit.json", json.dumps(config, indent=1).encode(), 0o600))
     raw = io.BytesIO()
     if platform == "windows":

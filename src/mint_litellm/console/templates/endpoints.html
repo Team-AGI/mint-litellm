@@ -50,7 +50,9 @@
 {% for r in rows %}<tr>
 <td><a href="/endpoints?tab=installs{% if state %}&state={{ state }}{% endif %}{% if kind %}&kind={{ kind }}{% endif %}&open={{ r.ref | urlencode }}">{{ r.person or r.user_id }}</a></td><td>{{ r.host or '—' }}{% if r.os %}<br><span class="muted">{{ r.os }}</span>{% endif %}</td>
 <td>{{ r.team_id | blank }}</td>
-<td>{{ m.badge(L.INSTALL, r.state) }}</td>
+<td>{{ m.badge(L.INSTALL, r.display_state or r.state) }}
+{% if r.state == 'managed' %}<br>{{ '정책 일치' if r.policy_match is sameas true else '정책 불일치' if r.policy_match is sameas false else '정책 확인 전' }}{% endif %}
+{% if r.install_failure and r.state != 'revoked' %}<br><span class="badge error">{{ L.pick(L.INSTALL_FAILURE, r.install_failure) }}</span>{% endif %}</td>
 <td>{{ r.claude_version | blank }}{% if r.update_error %}<br><span class="badge error">갱신 실패 · {{ L.UPDATE_ERROR.get(r.update_error, '알 수 없는 사유') }}</span>{% endif %}</td>
 <td>{% if r.violations %}<span class="badge error"><span class="icon" aria-hidden="true">{{ ICONS.error }}</span>위반 {{ r.violations | length }}</span>{% else %}—{% endif %}</td>
 <td class="nowrap">{{ r.reported_at | when }}</td>
@@ -61,7 +63,9 @@
 {% if selected %}{% call m.drawer((selected.person or selected.user_id) ~ (' · ' ~ selected.host if selected.host else ''), '/endpoints?tab=installs' ~ ('&state=' ~ state if state) ~ ('&kind=' ~ kind if kind)) %}
 <dl class="detail">
   <dt>팀</dt><dd>{{ selected.team_id | blank }}</dd>
-  <dt>설치 상태</dt><dd>{{ m.badge(L.INSTALL, selected.state) }}</dd>
+  <dt>설치 상태</dt><dd>{{ m.badge(L.INSTALL, selected.display_state or selected.state) }}</dd>
+  <dt>장치 인증</dt><dd>{{ (selected.verified_at | when) if selected.verified_at else '확인 전' }}</dd>
+  {% if selected.install_failure %}<dt>설치 오류</dt><dd>{{ L.pick(L.INSTALL_FAILURE, selected.install_failure) }}</dd>{% endif %}
   <dt>도구 판본</dt><dd>{{ selected.claude_version | blank }}</dd>
   <dt>자동 갱신</dt><dd>{% if selected.update_error %}실패 · {{ L.UPDATE_ERROR.get(selected.update_error, '알 수 없는 사유') }}{% else %}—{% endif %}</dd>
   <dt>MCP 서버</dt><dd>{{ (selected.mcp_servers or []) | join }}</dd>
@@ -119,7 +123,7 @@
 <table><thead><tr><th>사용자</th><th>설치 상태</th><th>MCP 서버 이름</th><th>도구</th><th>방식</th><th>실행 파일·호스트</th><th>마지막 확인</th><th class="num">단말</th><th></th></tr></thead><tbody>
 {% for r in mcp %}<tr>
 <td>{{ r.person or r.user_id }}</td>
-<td>{{ m.badge(L.INSTALL, r.state) }}</td>
+<td>{{ m.badge(L.INSTALL, r.display_state or r.state) }}</td>
 <td>{{ r.name }}{% if r.ignored %} <span class="badge off">사용자 제외</span>{% endif %}</td>
 <td>{{ L.pick(L.AI_CLIENT, r.harness) }}</td>
 <td>{{ L.pick(L.LOCAL_TRANSPORT, r.kind) }}</td>

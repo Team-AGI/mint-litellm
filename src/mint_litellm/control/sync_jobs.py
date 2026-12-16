@@ -44,6 +44,7 @@ from mint_litellm.control.sync_state import (
     make_plan,
     mark_observed,
     missing_key,
+    org_team_targets,
     permission_of,
     pin_satisfied,
     present,
@@ -56,6 +57,7 @@ from mint_litellm.control.sync_state import (
     withdraw_grant,
 )
 from mint_litellm.types.canonical import canonical_text, pin_sha256, sha256
+from mint_litellm.types.contracts import open_approval
 from mint_litellm.types.decision import normalize_auth_type, url_sha256
 from mint_litellm.types.events import EventKind
 from mint_litellm.types.ids import new_uuid7
@@ -247,7 +249,7 @@ def sync_target(ctx: JobContext) -> None:
     if current is None:
         _target_missing(ctx, ref, "read")
         return
-    desired = desired_for_target(conn, inst, kind, target_id)
+    desired = desired_for_target(conn, inst, kind, target_id, current)
     rows = load_rows(conn, inst, kind, target_id)
     before = permission_of(current)
     plan = make_plan(*before, desired, rows)
@@ -289,6 +291,13 @@ def sync_target(ctx: JobContext) -> None:
                     subject={"target": ref, "reason": "readback_mismatch", "items": unconfirmed})
     else:
         resolve_alert(conn, inst, key)
+    if (kind == "team" and plan.changed and not unconfirmed and fetchone(
+        conn, "SELECT 1 FROM mint.endpoint_installs WHERE instance_id = %s AND team_id = %s"
+        " AND revoked_at IS NULL UNION ALL SELECT 1 FROM mint.endpoint_apps"
+        " WHERE instance_id = %s AND team_id = %s AND revoked_at IS NULL LIMIT 1",
+        (inst, target_id, inst, target_id),
+    )):
+        request_kit_key_sync(_actor_context(ctx))
     _request_finalize(ctx, _pending_approvals(conn, inst, desired.approvals))
 
 
@@ -306,7 +315,7 @@ def _unwithdrawn(
     current = _read(client, kind, target_id)
     if current is None:
         return [], []
-    if server_id in desired_for_target(ctx.conn, ctx.instance_id, kind, target_id).servers:
+    if server_id in desired_for_target(ctx.conn, ctx.instance_id, kind, target_id, current).servers:
         return [], []
     managed = [
         r["item"]
@@ -600,7 +609,9 @@ def sync_server(ctx: JobContext) -> None:
     pinned = False
     if active:
         resolve_alert(conn, inst, key)
-        fill_call_limits(ctx, client, server_id, client.get_server(server_id) or server)
+        current = client.get_server(server_id) or server
+        _close_allow_all_keys(ctx, client, server_id, current)
+        fill_call_limits(ctx, client, server_id, current)
         pinned = _pin_step(ctx, client, server_id)
     else:
         raise_alert(conn, inst, kind="sync_divergence", severity="high", dedup_key=key,
@@ -907,7 +918,7 @@ def _record_server(
 
 def _open_tools(approval: dict) -> bool:
     """신청 승인이거나 도구에 ``*``가 있는 승인은 모든 도구를 허용한다(도구 권한 항목이 없다)."""
-    return "*" in approval["tools"] or bool((approval.get("basis") or {}).get("intake_id"))
+    return open_approval(approval)
 
 
 def _target_ready(client: LiteLLMSync, approval: dict) -> bool:
@@ -1096,7 +1107,7 @@ def _reconcile_target(
         if known.get("via") != "read":
             return  # 쓰기 404로 확인된 대상: 새 승인이 동기화를 등록할 때까지 다시 맞추지 않는다
         resolve_alert(conn, inst, missing_key(ref))  # 다시 나타났다
-    desired = desired_for_target(conn, inst, kind, target_id)
+    desired = desired_for_target(conn, inst, kind, target_id, current)
     rows = load_rows(conn, inst, kind, target_id)
     servers, tools = permission_of(current)
     _flag_unapproved(conn, inst, ref, current, servers, desired, rows)
@@ -1266,7 +1277,9 @@ def _check_identity(ctx: JobContext, server_id: str, server: dict) -> None:
         )
 
 
-def _reconcile_server(ctx: JobContext, client: LiteLLMSync, server_id: str) -> None:
+def _reconcile_server(
+    ctx: JobContext, client: LiteLLMSync, server_id: str, *, wanted: bool
+) -> None:
     conn, inst = ctx.conn, ctx.instance_id
     key = f"sync_divergence:server:{server_id}"
     server = client.get_server(server_id)
@@ -1287,8 +1300,6 @@ def _reconcile_server(ctx: JobContext, client: LiteLLMSync, server_id: str) -> N
                 enqueue_job(_actor_context(ctx), "sync_server", server_id)
         return
     _check_identity(ctx, server_id, server)
-    _close_allow_all_keys(ctx, client, server_id, server)
-    fill_call_limits(ctx, client, server_id, server)
     status = server.get("approval_status")
     grant = fetchone(
         conn,
@@ -1300,6 +1311,13 @@ def _reconcile_server(ctx: JobContext, client: LiteLLMSync, server_id: str) -> N
         resolve_alert(conn, inst, key)
         if grant is None or grant["observed"] is not True or _pin_due(conn, inst, server_id):
             enqueue_job(_actor_context(ctx), "sync_server", server_id)
+            # 유효한 승인이 있으면 후속 동기화에서 한 번만 보정한다.
+            # 기한 밖 승인만 남았으면 후속 작업이 일찍 끝나므로 여기에서 처리한다.
+            if wanted:
+                return
+    _close_allow_all_keys(ctx, client, server_id, server)
+    fill_call_limits(ctx, client, server_id, server)
+    if status == "active":
         return
     raise_alert(conn, inst, kind="sync_divergence", severity="high", dedup_key=key,
                 subject={"server_id": server_id, "reason": "not_active", "status": status})
@@ -1330,6 +1348,8 @@ def _overdue_activations(ctx: JobContext) -> None:
 @_reachable
 def kit_key_sync(ctx: JobContext) -> None:
     """단말 게이트웨이 키의 LiteLLM 서버 권한을 지금의 승인에 맞춘다(승인·철회·서버 폐기 뒤)."""
+    for team in org_team_targets(ctx.conn, ctx.instance_id):
+        enqueue_job(_actor_context(ctx), "sync_target", target_ref("team", team))
     sync_kit_keys(ctx.conn, ctx.instance_id, _client(ctx))
 
 
@@ -1357,13 +1377,14 @@ def sync_reconcile(ctx: JobContext) -> None:
         _reconcile_target(ctx, client, target["kind"], target["id"], window)
     servers = fetchall(
         conn,
-        "SELECT DISTINCT server_id FROM mint.approvals WHERE instance_id = %s"
-        " AND status IN ('active', 'pending') ORDER BY 1",
+        "SELECT server_id, bool_or(valid_until > now() AND (status = 'pending' OR"
+        " valid_from <= now())) AS wanted FROM mint.approvals WHERE instance_id = %s"
+        " AND status IN ('active', 'pending') GROUP BY server_id ORDER BY 1",
         (inst,),
     )
     for server in servers:
         ctx.checkpoint()
-        _reconcile_server(ctx, client, server["server_id"])
+        _reconcile_server(ctx, client, server["server_id"], wanted=server["wanted"])
     _overdue_activations(ctx)
     _finalize_terminating(ctx)
     request_kit_key_sync(_actor_context(ctx))

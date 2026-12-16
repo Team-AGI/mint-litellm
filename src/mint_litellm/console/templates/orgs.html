@@ -1,0 +1,102 @@
+{% extends "base.html" %}{% import "macros.html" as m %}
+{% block title %}조직 · MINT{% endblock %}
+{% block body %}
+<h1>조직</h1>
+<form method="post" action="/orgs" class="filters">
+  {{ m.csrf(actor) }}<input type="hidden" name="standalone" value="1">
+  <label>식별자<input name="org_id" maxlength="128" required></label>
+  <label>조직 이름<input name="name" maxlength="256" required></label>
+  <button type="submit" class="primary">조직 생성</button>
+  <a href="/signup-requests">가입 승인 및 초대</a>
+</form>
+<table><thead><tr><th>식별자</th><th>이름</th><th>상태</th><th>연결</th><th>관리</th></tr></thead><tbody>
+{% for o in orgs %}<tr><td>{{ o.org_id }}</td><td>
+  {% if o.status == 'active' %}
+  <form method="post" action="/orgs/rename" class="filters">
+    {{ m.csrf(actor) }}<input type="hidden" name="org_id" value="{{ o.org_id }}">
+    <input type="hidden" name="state_version" value="{{ o.state_version }}">
+    <input name="name" aria-label="{{ o.name }} 이름" value="{{ o.name }}" maxlength="256" required>
+    <button type="submit">이름 변경</button>
+  </form>
+  {% else %}{{ o.name }}{% endif %}
+</td><td>{{ m.badge(L.ORG, o.status) }}</td><td>{{ o.bindings }}</td><td>
+  {% if o.status == 'active' %}
+  {% call m.confirm_dialog('close-' ~ loop.index, '조직 닫기', '조직 닫기', '구성원이 이 조직의 MCP 서버를 사용할 수 없게 됩니다.', '/orgs/' ~ o.org_id ~ '/close', actor, '조직 닫기', confirm_name=o.org_id, name_label='식별자 입력') %}
+  <input type="hidden" name="state_version" value="{{ o.state_version }}">
+  <input type="hidden" name="standalone" value="1">
+  {% endcall %}
+  {% endif %}
+</td></tr>{% else %}<tr><td colspan="5">등록된 조직이 없습니다.</td></tr>{% endfor %}
+</tbody></table>
+<h2>조직별 MCP 사용 범위</h2>
+{% if matrix %}
+<p>중지하면 개인·팀 승인도 멈춥니다. 재개 시 유효한 승인만 복구됩니다.</p>
+<p>조직 허용을 해제해도 개인·팀 승인은 유지됩니다.</p>
+{% set operations = {'allow':'조직 허용', 'suspend':'중지', 'resume':'재개', 'revoke':'조직 허용 해제'} %}
+<form method="post" action="/orgs/matrix">
+  {{ m.csrf(actor) }}
+  <div class="org-matrix" role="region" aria-label="조직별 MCP 사용 범위" tabindex="0">
+  <table>
+    <thead><tr><th scope="col">MCP 서버</th>{% for o in active %}<th scope="col">{{ o.name }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for server, cells in matrix | groupby('server_id', case_sensitive=true) %}
+      <tr><th scope="row">{{ server }}{% if cells[0].status == 'suspended' %} · 서버 중지{% endif %}</th>
+      {% for cell in cells %}
+        <td>
+        {% if cell.suspensions %}<strong>조직 중지</strong> · {% endif %}
+        {% if cell.blocks %}<strong>별도 차단</strong> · {% endif %}
+        {{ '조직 허용' if cell.grants else '조직 허용 없음' }}
+        <div>개인 {{ cell.personal }}명 · 팀·키 {{ cell.other_grants }}건</div>
+        <select name="changes" aria-label="{{ names[cell.org_id] }} {{ server }} 사용 범위">
+          <option value="" selected disabled>변경 없음</option>
+          {% for action in cell.actions %}
+          {% set change = {'org_id':cell.org_id, 'server_id':server, 'action':action, 'version':cell.version} %}
+          <option value="{{ change | tojson | forceescape }}">{{ operations[action] }}</option>
+          {% endfor %}
+        </select>
+        </td>
+      {% endfor %}</tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <button type="submit" class="primary">변경한 항목 저장</button>
+  <button type="reset">선택 초기화</button>
+</form>
+{% else %}<p>활성 조직과 승인된 MCP 서버가 있어야 합니다.</p>{% endif %}
+<h2>구성원</h2>
+<p>사용자, 팀, 기본 조직 순으로 적용합니다.</p>
+{% if active %}
+<form method="post" action="/orgs/bind" class="filters">
+  {{ m.csrf(actor) }}
+  <label>조직<select name="org_id">{% for o in active %}<option value="{{ o.org_id }}">{{ o.name }}</option>{% endfor %}</select></label>
+  <label>대상<select name="subject_type"><option value="user">사용자</option><option value="team">팀</option></select></label>
+  <label>사용자 또는 팀 식별자<input list="members" name="subject_id" required maxlength="256"></label>
+  <datalist id="members">{% for person in people %}<option value="{{ person.user_id }}">{{ person.email or person.user_id }}</option>{% endfor %}</datalist>
+  <button type="submit">연결</button>
+</form>
+{% endif %}
+<table><thead><tr><th>조직</th><th>구분</th><th>구성원</th><th>관리</th></tr></thead><tbody>
+{% for b in bindings %}<tr><td>{{ names[b.org_id] }}</td><td>{{ L.pick(L.SCOPE, b.subject_type) }}</td><td>{{ b.label }}</td><td>
+  {% if active | rejectattr('org_id','equalto',b.org_id) | list %}
+  <form method="post" action="/orgs/move" class="filters">
+    {{ m.csrf(actor) }}
+    <input type="hidden" name="binding_id" value="{{ b.id }}">
+    <input type="hidden" name="subject_id" value="{{ b.subject_id }}">
+    <input type="hidden" name="subject_type" value="{{ b.subject_type }}">
+    <select name="org_id" aria-label="{{ b.label }}의 새 조직">
+      {% for o in active if o.org_id != b.org_id %}<option value="{{ o.org_id }}">{{ o.name }}</option>{% endfor %}
+    </select>
+    <button type="submit">이동</button>
+  </form>
+  {% endif %}
+  <form method="post" action="/orgs/unbind" class="filters">
+    {{ m.csrf(actor) }}
+    <input type="hidden" name="binding_id" value="{{ b.id }}">
+    <input type="hidden" name="subject_id" value="{{ b.subject_id }}">
+    <input type="hidden" name="subject_type" value="{{ b.subject_type }}">
+    <button type="submit">연결 해제</button>
+  </form>
+</td></tr>{% else %}<tr><td colspan="4">연결된 구성원이 없습니다.</td></tr>{% endfor %}
+</tbody></table>
+{% endblock %}

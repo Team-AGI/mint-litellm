@@ -33,7 +33,7 @@ from mint_litellm.control.errors import (
 )
 from mint_litellm.control.operators import separation_enforced
 from mint_litellm.control.services import allowlists as allowlist_service
-from mint_litellm.control.services import approval_metrics, metrics, reads
+from mint_litellm.control.services import approval_metrics, metrics, org_matrix, reads
 from mint_litellm.control.services import approvals as approval_service
 from mint_litellm.control.services import call_approval_rules as call_approval_rule_service
 from mint_litellm.control.services import call_approvals as call_approval_service
@@ -155,7 +155,7 @@ class ApprovalBody(Versioned):
     """``state_version``은 이용 관계의 값이다."""
 
     relation_id: str
-    scope_type: Literal["key", "user", "team"]
+    scope_type: Literal["key", "user", "team", "org"]
     scope_id: str
     tools: list[str] = Field(min_length=1)
     approval_class: Literal["standard", "exception"] = Field("standard", alias="class")
@@ -208,6 +208,10 @@ class CloseOrgBody(Versioned):
 class BindingBody(BaseModel):
     subject_type: SubjectType
     subject_id: str
+
+
+class MoveBindingBody(BindingBody):
+    binding_id: str
 
 
 class RelationBody(BaseModel):
@@ -650,6 +654,22 @@ def close_org(org_id: str, body: CloseOrgBody, actor: Actor = Depends(api_actor)
     return done(actor, id=org_id)
 
 
+@router.get("/orgs/matrix")
+def read_org_matrix(actor: Actor = Depends(api_actor)):
+    return {"items": public(org_matrix.read(actor.ctx))}
+
+
+@router.post("/orgs/matrix")
+def apply_org_matrix(body: list[org_matrix.Change], actor: Actor = Depends(api_actor)):
+    return done(actor, changed=org_matrix.apply(actor.ctx, body))
+
+
+@router.post("/orgs/{org_id}/bindings/move")
+def move_binding(org_id: str, body: MoveBindingBody, actor: Actor = Depends(api_actor)):
+    org_service.move(actor.ctx, org_id, body.subject_type, body.subject_id, body.binding_id)
+    return done(actor, id=org_id)
+
+
 @router.post("/orgs/{org_id}/bindings")
 def bind_org(org_id: str, body: BindingBody, actor: Actor = Depends(api_actor)):
     org_service.bind(actor.ctx, org_id, body.subject_type, body.subject_id)
@@ -731,10 +751,11 @@ class RequesterBody(Versioned):
 
 
 class IntakeDecisionBody(Versioned):
+    blocked_tools: list[str] | None = None
     decision: Literal["approve", "except", "reject"]
     reason: str | None = None
     valid_days: int | None = None
-    scope_type: Literal["key", "user", "team"] | None = None
+    scope_type: Literal["key", "user", "team", "org", "all"] | None = None
     scope_id: str | None = None
     team_id: str | None = None
     allowed_hosts: list[str] | None = None
@@ -779,6 +800,7 @@ def decide_intake(
         intake_id,
         body.decision,
         **narrowing,
+        blocked_tools=body.blocked_tools,
         reason=body.reason,
         valid_until=valid_until,
         scope_type=body.scope_type,
@@ -791,8 +813,8 @@ def decide_intake(
     )
 
 
-HOLD_FIELDS = ("reason", "valid_days", "scope_type", "scope_id", "team_id", "allowed_hosts",
-               "narrow_network", "narrow_file_access")
+HOLD_FIELDS = ("blocked_tools", "reason", "valid_days", "scope_type", "scope_id", "team_id",
+               "allowed_hosts", "narrow_network", "narrow_file_access")
 
 
 def hold_exception(actor: Actor, intake_id: str, body: IntakeDecisionBody) -> dict:

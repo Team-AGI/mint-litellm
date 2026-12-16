@@ -32,8 +32,15 @@ function Find-Python {
 
 $python = Find-Python
 if (-not $python) {
-    Write-Host 'Python 3.9 이상이 필요합니다.'
+    Write-Host 'Python 3.9 이상이 필요합니다. 설치 후 PowerShell을 다시 여십시오.'
     exit 2
+}
+
+foreach ($file in @('kit.json', 'mint_kit.py')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $here $file) -PathType Leaf)) {
+        Write-Host '설치 파일을 읽을 수 없습니다. 압축 해제와 폴더 권한을 확인하십시오.'
+        exit 2
+    }
 }
 
 $arguments = @('-I', '-B', (Join-Path $here 'mint_kit.py'), $Action, '--user', $Account, '--home', $AccountHome)

@@ -16,6 +16,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from mint_litellm.types.repository import valid_path
+
 MAX_BYTES = 512 * 1024 * 1024
 _NAME = re.compile(r"^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*$")
 _VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.!+_-]*$")
@@ -168,11 +170,17 @@ def _build_git(url: str, destination: Path) -> None:
     )
 
 
-def _git_wheel(build, root: Path, repo, commit: str, download, stage: Path, python: str) -> str:
+def _git_wheel(build, root: Path, repo, commit: str, download, stage: Path, python: str,
+               subdirectory: str = "") -> str:
     """커밋을 wheel로 만들어 stage에 두고 의존 라이브러리를 받는다. 만든 wheel의 이름을 낸다."""
     scratch = Path(tempfile.mkdtemp(dir=root, prefix=".src-"))
     try:
-        build(f"https://github.com/{repo.group(1)}/{repo.group(2)}/archive/{commit}.zip", scratch)
+        url = f"https://github.com/{repo.group(1)}/{repo.group(2)}/archive/{commit}.zip"
+        if subdirectory:
+            if not valid_path(subdirectory):
+                raise PackError("PACK_INDEX_NOT_ALLOWED")
+            url += "#subdirectory=" + subdirectory
+        build(url, scratch)
         found = sorted(scratch.glob("*.whl"))
         if len(found) != 1:
             raise PackError("PACK_RESOLVE_FAILED")
@@ -283,7 +291,7 @@ def build_pack(
         try:
             if git:
                 built = _git_wheel(build or _build_git, root, repo, version, download, stage,
-                                   python)
+                                   python, spec.get("subdirectory", ""))
             else:
                 download(requirement, stage, python, before)
             if windows:
@@ -345,7 +353,8 @@ def build_pack(
                 "name": name,
                 "version": version,
                 "extras": sorted(extras),
-                **({"git": spec["git"]} if git else {}),
+                **({k: spec[k] for k in ("git", "branch", "subdirectory", "source_url")
+                    if k in spec} if git else {}),
             },
             "platform": ({"os": "windows", "arch": "amd64", "python": python,
                                                     "closure": WINDOWS_CLOSURE} if windows else

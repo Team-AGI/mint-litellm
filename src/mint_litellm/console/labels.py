@@ -41,11 +41,21 @@ SENSITIVE_KIND = {
 }  # fmt: skip
 PACKAGE_ECOSYSTEM = {"npm": "npm", "pypi": "PyPI", "container": "컨테이너 이미지"}
 INSTALL = {
-    "managed": Status("관리형", "ok"),
+    "managed": Status("관리형 인증", "ok"),
+    "reported": Status("관리형 보고 · 인증 전", "wait"),
     "user": Status("관리되지 않음", "error"),
     "pending": Status("보고 전", "wait"),
     "removed": Status("제거됨", "off"),
     "revoked": Status("연결 해제", "block"),
+}
+INSTALL_FAILURE = {
+    "certificate": "인증서 확인 실패 · 서버 주소와 신뢰할 인증서를 확인하십시오.",
+    "permission": "쓰기 권한 부족 · 설치 폴더 권한과 파일 잠금을 확인하십시오.",
+    "policy": "정책 적용 실패 · 격리 도구와 관리 폴더 권한을 확인하십시오.",
+    "connection": "연결 실패 · 네트워크와 게이트웨이 주소를 확인하십시오.",
+    "credential": "설치 키 만료 또는 해제 · 내 단말에서 새 설치 명령을 받으십시오.",
+    "report": "설치 보고 실패 · 게이트웨이 상태를 확인한 뒤 다시 보고하십시오.",
+    "install": "설치 실패 · 설치 파일과 사용 가능한 디스크 공간을 확인하십시오.",
 }
 APP = {
     "active": Status("사용 중", "ok"),
@@ -330,6 +340,17 @@ ACTION = {
     "exec": "실행",
     "credential_access": "자격 접근",
 }
+TOOL_FINDING = {
+    "marker": "도구 정의에서 지시문 또는 숨김 문자 발견",
+    "exec": "명령 또는 프로그램 실행",
+    "external_send": "외부 전송 기능 또는 수신자 지정",
+    "delete": "삭제 또는 되돌리기 어려운 변경",
+    "write": "쓰기 범위 확인 필요",
+    "credential_access": "인증 정보 접근 또는 입력",
+    "path": "파일 경로 입력",
+    "outside": "외부 주소 접근 가능",
+    "personal": "개인정보 입력 가능",
+}
 CHECK_REASON = {
     "ARGV_INVALID": "실행 인자 형식 오류",
     "ARGV_TOO_MANY": "실행 인자가 너무 많음",
@@ -350,6 +371,7 @@ CHECK_REASON = {
     "PACK_DIRECT_URL": "직접 주소 패키지는 허용되지 않음",
     "PACK_ENTRY_NOT_FOUND": "실행 진입점을 찾지 못함",
     "PACK_INDEX_NOT_ALLOWED": "패키지 저장소가 허용되지 않음",
+    "REPOSITORY_PENDING": "저장소의 실행 정보 확인 대기",
     "PACK_RESOLVE_FAILED": "패키지를 받지 못함",
     "PACK_SDIST_ONLY": "소스 배포본만 있어 묶을 수 없음",
     "PACK_TOO_LARGE": "묶음이 너무 큼",
@@ -436,7 +458,8 @@ LITELLM_ROLE = {
     "internal_user_viewer": "조회 사용자", "customer": "외부 사용자",
 }
 MODE = {"enforce": "집행", "observe": "관측"}
-SCOPE = {"key": "키", "user": "사용자", "team": "팀", "org": "조직", "server": "MCP 서버"}
+SCOPE = {"key": "키", "user": "사용자", "team": "팀", "org": "조직",
+         "all": "전체 조직", "server": "MCP 서버"}
 APPROVAL_CLASS = {"standard": "일반", "exception": "예외"}
 PRINCIPAL = {"user": "사용자", "team_key": "팀 키", "service_account": "서비스 계정"}
 KIT_PLATFORM = {"linux": "Linux", "windows": "Windows"}
@@ -636,6 +659,7 @@ ALERT_KIND = Known({
     "evidence_missing": "증빙 누락",
     "evidence_expiring": "증빙 만료 임박",
     "job_failed": "작업 실패",
+    "tool_scan_incomplete": "도구 선언 검사 미완료",
     "restore_request_rejected": "복원 요청 거부",
     "restore_blocked": "복원 대기로 호출 차단",
     "approval_expiring": "승인 만료 임박",
@@ -700,6 +724,7 @@ EVENT_KIND = Known({
     "allowlist_added": "허용 목록 추가",
     "allowlist_lifted": "허용 목록 해제",
     "org_created": "조직 생성",
+    "org_renamed": "조직 이름 변경",
     "org_closed": "조직 닫기",
     "org_binding_created": "조직 연결",
     "org_binding_removed": "조직 연결 해제",
@@ -832,6 +857,11 @@ NOTICES = {
     "rule_disabled": "상시 승인 규칙을 해제했습니다.",
     "call_extended": "승인 기간을 한 번 연장했습니다.",
     "org_added": "조직을 생성했습니다.",
+    "org_renamed": "조직 이름을 변경했습니다.",
+    "org_bound": "조직에 연결했습니다.",
+    "org_moved": "조직을 이동했습니다.",
+    "org_saved": "조직별 사용 범위를 저장했습니다.",
+    "org_unbound": "조직 연결을 해제했습니다.",
     "org_closed": "조직을 닫았습니다.",
     "org_suggestion_applied": "조직 연결 제안을 적용했습니다.",
     "org_suggestion_ignored": "조직 연결 제안을 무시했습니다.",
@@ -949,6 +979,10 @@ def scan_summary(check: dict) -> str:
     if name == "code_scan" and "files" in i:
         text = (f"파일 {i['files']}개 · 코드 높음 {i.get('code_high', 0)}"
                 f" · 보통 {i.get('code_medium', 0)} · 비밀 {i.get('secrets', 0)}")
+        if i.get("static_tools"):
+            text += f" · 소스에서 확인한 도구 {len(i['static_tools'])}개"
+        if i.get("static_incomplete"):
+            text += " · 일부 소스의 도구 선언을 확인하지 못했습니다"
         if i.get("trivy_failed"):
             return text + " · 취약점·설정·라이선스 검사 못 함"
         if "vuln_critical" in i:

@@ -241,11 +241,13 @@ def test_approve_accepts_a_permission_given_through_a_shared_access_group(ctx, l
     approve(ctx, litellm, relation)
 
 
-def test_org_scope_approvals_are_unsupported(ctx, litellm, conn):
+def test_org_scope_approvals_require_the_relation_org(ctx, litellm, conn):
     relation = prepare(ctx, litellm)
-    with pytest.raises(ControlError, match="MINT-UNSUPPORTED.*team"):
-        approve(ctx, litellm, relation, scope_type="org", scope_id="acme")
+    with pytest.raises(ControlError, match="대상 조직"):
+        approve(ctx, litellm, relation, scope_type="org", scope_id="other")
     assert count(conn, "approval_granted") == 0
+    approve(ctx, litellm, relation, scope_type="org", scope_id="acme")
+    assert count(conn, "approval_granted") == 1
 
 
 def test_key_scope_needs_the_derived_org_to_match_the_relation(ctx, litellm, conn):

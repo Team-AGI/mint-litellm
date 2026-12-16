@@ -532,6 +532,55 @@ def test_official_package_hosts_are_seeded_once_and_a_lift_is_respected(seeded):
                               if r["status"] == "active"]
 
 
+def test_two_repository_folders_retry_after_lookup_failure_and_keep_their_approval(
+    seeded, monkeypatch
+):
+    import json
+    from types import SimpleNamespace
+
+    from mint_litellm.control import intake_jobs as jobs
+    from mint_litellm.control.services import local_intakes
+
+    pages = {}
+    monkeypatch.setattr(local_intakes, "_fetch", pages.get)
+    monkeypatch.setattr(jobs.source_scan, "request_scan", lambda *a, **kw: {"status": "ok"})
+    monkeypatch.setattr(jobs.inspection, "inspect_pack", lambda *a: {"status": "error"})
+    built = set()
+
+    def build(spec, *args, **kwargs):
+        built.add(spec["subdirectory"])
+        return HEX, {"platform": {"python": "3.12"}, "entry": "example:main"}
+
+    monkeypatch.setattr(jobs.packs, "build_pack", build)
+    run = SimpleNamespace(conn=seeded.conn, instance_id=INSTANCE, checkpoint=lambda: None,
+                          policy_data=None, settings=None, litellm=None)
+    ids = {}
+    for folder in ("a", "b"):
+        url = f"https://github.com/o/r/tree/dev/packages/{folder}"
+        request = local_intakes.build_payload({"url": url, "purpose": "작업"})
+        identifier = submit(seeded, request)
+        ids[folder] = identifier
+        run.job = seeded.jobs("intake_run")[-1]
+        jobs.intake_run(run)
+        assert seeded.intake(identifier)["status"] == "indeterminate"
+        assert any(x["reason_code"] == "REPOSITORY_PENDING" for x in seeded.checks(identifier))
+        assert seeded.decide(str(identifier), "approve")["approval_pending"]
+    assert not built and not scope(seeded)
+    sha = "f" * 40
+    pages["https://api.github.com/repos/o/r/commits/dev"] = json.dumps({"sha": sha}).encode()
+    for folder, identifier in ids.items():
+        pages[f"https://raw.githubusercontent.com/o/r/{sha}/packages/{folder}/pyproject.toml"] = (
+            b'[project.scripts]\nexample = "example:main"'
+        )
+        run.job = next(j for j in seeded.jobs("intake_run")
+                       if j["target_ref"] == f"{identifier}/endpoint"
+                       and j["idempotency_key"].endswith(":2"))
+        jobs.intake_run(run)
+        assert seeded.intake(identifier)["decision"] == "approved"
+    assert built == {"packages/a", "packages/b"}
+    assert len({r[0] for r in scope(seeded)}) == 2
+
+
 def test_the_pack_retry_picks_up_a_pending_request_whose_pack_could_not_be_built(seeded):
     from types import SimpleNamespace
 
@@ -972,3 +1021,65 @@ def test_the_retry_job_restarts_a_request_left_checking_by_a_failed_run(seeded):
     assert [r["status"] for r in runs] == ["failed", "pending"]
     assert runs[1]["target_ref"] == first["target_ref"]
     assert runs[1]["idempotency_key"] == f"intake_run:{request_id}:2"
+
+
+def test_deferred_block_can_be_retargeted_only_to_a_reported_tool(seeded):
+    world = seeded
+    intake_id = str(submit(world, payload(observed_tools=[])))
+    pass_the_checks(world, intake_id, pack=False)
+    result = world.decide(intake_id, "approve", blocked_tools=["static_name"])
+    assert result["approval_pending"] and not rows(world, "denials")
+    pass_the_checks_pack_only(world, intake_id)
+    assert world.call(lambda ctx: svc.apply_deferred_approval(ctx, intake_id)) == "applied"
+    approval = rows(world, "approvals")[0]
+    assert approval["granted_by"] == "boss" and approval["status"] == "active"
+    world.conn.execute(
+        "INSERT INTO mint.endpoint_tool_lists (instance_id, server_id, key_token, tools,"
+        " tools_sha256) VALUES (%s, 'pyg', %s, %s, %s)",
+        (INSTANCE, KEY, Jsonb([{"name": "actual"}]), HEX))
+    [item] = world.call(lambda ctx: svc.denials.mismatches(ctx, intake_id, "pyg"))
+    assert item["name"] == "static_name" and item["choices"] == ["actual"]
+    with pytest.raises(ControlError):
+        world.call(lambda ctx: svc.denials.retarget(ctx, intake_id, "pyg", str(item["id"]), "bad"))
+    world.call(lambda ctx: svc.denials.retarget(ctx, intake_id, "pyg", str(item["id"]), "actual"))
+    assert not world.call(lambda ctx: svc.denials.mismatches(ctx, intake_id, "pyg"))
+    assert rows(world, "approvals") == [approval]
+    assert [d["tools"] for d in rows(world, "denials") if not d["lifted_at"]] == [["actual"]]
+
+
+def test_local_org_movement_and_suspension_revoke_scope_without_reissuing_key(seeded):
+    from mint_litellm.control.services import denials, orgs
+    from mint_litellm.types.identity import SubjectType
+
+    world = seeded
+    approved_local(world, scope_type="org", scope_id="acme")
+    world.call(lambda ctx: orgs.add(ctx, "beta", "다른 조직"))
+    world.call(lambda ctx: orgs.bind(ctx, "acme", SubjectType.TEAM, TEAM))
+    world.call(lambda ctx: orgs.bind(ctx, "acme", SubjectType.USER, USER))
+    assert [r[0] for r in scope(world)] == ["pyg"]
+    from mint_litellm.control.approvals import call_request
+
+    def pending(ctx):
+        return call_request(
+            ctx, org_id="acme", principal_type="user", principal_id=USER, server_id="pyg",
+            tool="decompile", args_fp="a" * 64, fp_key_version=1, policy_version_id=None,
+            expires_in_minutes=10, requested_by=USER,
+        )
+
+    call_id = world.call(pending)
+    binding = world.conn.execute(
+        "SELECT id FROM mint.org_bindings WHERE subject_id=%s", (USER,)
+    ).fetchone()[0]
+    world.call(lambda ctx: orgs.move(ctx, "beta", SubjectType.USER, USER, str(binding)))
+    assert world.conn.execute(
+        "SELECT status FROM mint.call_approvals WHERE id=%s", (call_id,),
+    ).fetchone() == ("cancelled",)
+    assert scope(world) == []
+    pause = world.call(lambda ctx: denials.deny(
+        ctx, scope_type="org", scope_id="acme", server_id="pyg", tools=None,
+        reason="임시 중지", org_id=None,
+    ))
+    world.call(lambda ctx: orgs.unbind(ctx, SubjectType.USER, USER))
+    assert scope(world) == []
+    world.call(lambda ctx: denials.lift(ctx, pause))
+    assert [r[0] for r in scope(world)] == ["pyg"]

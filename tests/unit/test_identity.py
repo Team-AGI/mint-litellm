@@ -111,20 +111,22 @@ def derive(team_id=None, user_id=None, default=None, bindings=BINDINGS, status=A
     )
 
 
-def test_team_binding_wins_over_the_user_binding():
+def test_user_binding_wins_within_a_shared_team():
     d = derive(team_id="t1", user_id="u1")
-    assert (d.org_id, d.source) == ("orgA", OrgSource.TEAM)
+    assert (d.org_id, d.source) == ("orgB", OrgSource.USER)
 
 
-def test_user_binding_applies_only_without_a_team():
+def test_user_binding_applies_without_a_team():
     d = derive(user_id="u1")
     assert (d.org_id, d.source) == ("orgB", OrgSource.USER)
 
 
-def test_a_team_without_binding_ignores_the_user_binding_and_uses_the_default():
+def test_explicit_membership_precedes_team_and_default():
     d = derive(team_id="t-unbound", user_id="u1", default="orgA")
-    assert (d.org_id, d.source) == ("orgA", OrgSource.DEFAULT)
-    assert derive(team_id="t-unbound", user_id="u1").org_id is None
+    assert (d.org_id, d.source) == ("orgB", OrgSource.USER)
+    assert derive(team_id="t-unbound", user_id="u1").org_id == "orgB"
+    assert derive(team_id="t1", user_id="other").source is OrgSource.TEAM
+    assert derive(team_id="t-unbound", user_id="other", default="orgA").source is OrgSource.DEFAULT
 
 
 def test_default_org_applies_when_nothing_is_bound():
@@ -146,7 +148,7 @@ def test_closed_org_means_no_org_and_does_not_fall_back_to_the_default():
 def test_with_org_marks_the_org_as_derived():
     base = classify(user_id="u1", team_id="t1")
     placed = with_org(base, derive(team_id="t1", user_id="u1"))
-    assert (placed.org_id, placed.org_source) == ("orgA", OrgSource.TEAM)
+    assert (placed.org_id, placed.org_source) == ("orgB", OrgSource.USER)
     assert placed.provenance["org_id"] is Provenance.DERIVED
     cleared = with_org(placed, derive(team_id="t9"))
     assert cleared.org_id is None and "org_id" not in cleared.provenance

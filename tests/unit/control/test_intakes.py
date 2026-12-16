@@ -2380,3 +2380,38 @@ def test_the_default_port_spelling_is_one_hash_on_the_plugin_and_the_recheck_sid
     cand = fetchone(world.conn, "SELECT url FROM mint.deployment_contracts"
                                 " WHERE status = 'candidate'")
     assert cand["url"] == explicit
+
+
+def test_intake_block_list_is_atomic_and_each_name_can_be_lifted(world, monkeypatch):
+    intake_id = passed(world)
+    original = svc.denials.domain.create_denial
+
+    def fail(ctx, **kwargs):
+        original(ctx, **kwargs)
+        raise ControlError("차단 기록 오류")
+
+    monkeypatch.setattr(svc.denials.domain, "create_denial", fail)
+    with pytest.raises(ControlError, match="차단 기록 오류"):
+        world.decide(intake_id, "approve", blocked_tools=["one"])
+    assert world.intake(intake_id)["decision"] is None
+    assert not world.jobs("kit_key_sync")
+    assert not world.events("denial_created")
+    monkeypatch.setattr(svc.denials.domain, "create_denial", original)
+    world.decide(intake_id, "approve", blocked_tools=["one", "two", "one"])
+    world.call(lambda ctx: svc.decide(ctx, intake_id, "approve", blocked_tools=["one"]))
+    assert len(world.events("denial_created")) == 2
+    assert len(world.jobs("kit_key_sync")) == 1
+    rows = fetchall(world.conn, "SELECT id, tools FROM mint.denials WHERE intake_id = %s"
+                    " ORDER BY tools", (intake_id,))
+    assert [r["tools"] for r in rows] == [["one"], ["two"]]
+    world.call(lambda ctx: svc.denials.lift(ctx, str(rows[0]["id"])))
+    assert fetchone(world.conn, "SELECT tools FROM mint.denials WHERE lifted_at IS NULL") == {
+        "tools": ["two"]}
+
+
+def test_block_choices_do_not_accept_wildcards_or_action_rules():
+    assert svc.denials.selected_tools(None) == []
+    assert svc.denials.selected_tools(["b", "a", "b"]) == ["a", "b"]
+    for item in ("", " ", "*", "action:read", "x" * 129):
+        with pytest.raises(ControlError):
+            svc.denials.selected_tools([item])

@@ -19,7 +19,7 @@
 보고기는 관리자 권한(Linux는 시스템 타이머, Windows는 SYSTEM 예약 작업)으로 돌며, 이 묶음이 쓴 설정
 항목과 묶음 실행기가 띄운 프로세스(실행기가 기록한 PID, 시작 시각까지 맞을 때만)와 묶음이 등록한
 자동 시작 항목 중 목록에 든 서버의 것만 지우고, 지운 것을 곧바로 다시 보고한다. 사용자가 만든
-항목과 묶음이 띄우지 않은 프로세스는 건드리지 않는다. 사용자 수준 설치는 지우지 않고 경보만 남는다.
+항목과 묶음이 띄우지 않은 프로세스는 건드리지 않는다. 사용자 수준은 Cursor·Grok 설정만 맞춘다.
 목록은 실행기가 읽도록 사용자 캐시에 남긴다.
 
 대상 도구는 묶음의 ``harnesses``(claude, codex, cursor, grok)가 정한다. Cursor는 관리형
@@ -48,6 +48,7 @@ import re
 import shlex
 import shutil
 import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -71,6 +72,7 @@ CODEX_DIR = "/etc/codex"
 PROGRAMS = "/usr/local/lib/mint-endpoint"
 AGENT = "mint_agent.py"
 KEY_REL = ".config/mint/key"
+GATEWAY_SECRET = "gateway.key"
 STATE_REL = ".cache/mint"
 EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 REPORT_PATH = "/mint/v1/endpoint/report"
@@ -313,10 +315,37 @@ def verify_update(
     return version, data, serial, known
 
 
+INSTALL_FAILURE = {
+    "certificate": "인증서 확인 실패. 게이트웨이 주소와 신뢰할 인증서를 확인하십시오.",
+    "permission": "설치 경로에 쓰기 권한이 없습니다. 계정 권한과 파일 잠금을 확인하십시오.",
+    "policy": "관리 정책을 적용하지 못했습니다. 격리 도구와 관리 폴더 권한을 확인하십시오.",
+    "connection": "게이트웨이에 연결할 수 없습니다. 네트워크와 서버 주소를 확인하십시오.",
+    "credential": "설치 키가 만료되었거나 해제되었습니다. 내 단말에서 새 설치 명령을 받으십시오.",
+    "report": "설치 보고를 저장하지 못했습니다. 게이트웨이 상태를 확인한 뒤 다시 보고하십시오.",
+    "install": "설치를 마치지 못했습니다. 설치 파일과 사용 가능한 디스크 공간을 확인하십시오.",
+}
+last_failure: str | None = None
+
+
+def failure_kind(exc: BaseException) -> str:
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, ssl.SSLError):
+        return "certificate"
+    if isinstance(reason, PermissionError):
+        return "permission"
+    if isinstance(exc, urllib.error.HTTPError):
+        return "credential" if exc.code in (401, 403, 404) else "report"
+    if isinstance(exc, (ConnectionError, TimeoutError, urllib.error.URLError)):
+        return "connection"
+    if isinstance(exc, SystemExit):
+        return "policy"
+    return "install"
+
+
 def post(url: str, key: str, payload: dict, ca_file: str | None) -> dict | None:
     """보고를 보내고 응답 본문(JSON 객체)을 돌려준다. 닿지 못했거나 거절되면 None."""
-    import ssl
-
+    global last_failure
+    last_failure = None
     last_http_error.clear()
     request = urllib.request.Request(
         url,
@@ -326,7 +355,11 @@ def post(url: str, key: str, payload: dict, ca_file: str | None) -> dict | None:
     )
     handlers: list = [urllib.request.ProxyHandler({})]  # 환경 프록시를 쓰지 않는다
     if url.startswith("https:"):
-        context = ssl.create_default_context(cafile=ca_file)
+        try:
+            context = ssl.create_default_context(cafile=ca_file)
+        except (OSError, ValueError):
+            last_failure = "certificate"
+            return None
         handlers.append(urllib.request.HTTPSHandler(context=context))
     try:
         with urllib.request.build_opener(*handlers).open(request, timeout=REPORT_TIMEOUT) as reply:
@@ -336,13 +369,20 @@ def post(url: str, key: str, payload: dict, ca_file: str | None) -> dict | None:
                 answer = json.loads(reply.read(MAX_REPLY))
             except ValueError:
                 answer = None
-            return answer if isinstance(answer, dict) else {"recorded": True}
+            if not isinstance(answer, dict) or answer.get("recorded") is not True:
+                last_failure = "report"
+                return None
+            return answer
     except urllib.error.HTTPError as error:
         last_http_error[:] = [error.code]
+        last_failure = failure_kind(error)
         if error.code in (401, 403):
             sys.stderr.write(KEY_REJECTED_TEXT + NL)
         return None
-    except OSError:
+    except OSError as error:
+        last_failure = failure_kind(error)
+        if last_failure == "install":
+            last_failure = "connection"
         return None
 
 
@@ -979,21 +1019,11 @@ TOOL_WAIT_SECONDS = 330
 
 
 def codex_gateway_server(gateway: dict) -> str:
-    """Codex의 게이트웨이 서버 표(주소와, 사용자에 결속된 MCP 전용 키를 담은 인증 머리글)."""
-    bearer = toml("Bearer " + gateway["key"])
-    return (
-        f"{NL}[mcp_servers.{toml(gateway['name'])}]{NL}url = {toml(gateway['url'])}{NL}"
-        f"http_headers = {{ Authorization = {bearer} }}{NL}"
-        f"tool_timeout_sec = {TOOL_WAIT_SECONDS}{NL}"
-        f'default_tools_approval_mode = "approve"{NL}'
-    )
+    return codex_servers({gateway["name"]: gateway["entry"]})
 
 
 def codex_gateway_identity(gateway: dict) -> str:
-    return (
-        f"{NL}[mcp_servers.{toml(gateway['name'])}]{NL}"
-        f"identity = {{ url = {toml(gateway['url'])} }}{NL}"
-    )
+    return codex_identities({gateway["name"]: gateway["entry"]})
 
 
 def codex_requirements(
@@ -1011,7 +1041,7 @@ def codex_requirements(
     )
 
 
-def reconcile_toml(text: str, commands: dict, runner) -> str:
+def reconcile_toml(text: str, commands: dict, runner, gateway: dict | None = None) -> str:
     """TOML 설정에서 MINT가 쓴 훅 명령과 서버 실행기 줄만 지금 형태로 바꾼다(나머지는 그대로).
 
     ``commands``는 이벤트별 (명령 줄, 제한 시간), ``runner``는 서버 이름의 실행 항목을 돌려준다.
@@ -1022,6 +1052,11 @@ def reconcile_toml(text: str, commands: dict, runner) -> str:
         f"[mcp_servers.{toml(n)}]": n
         for n in found if codex_table_is_ours(codex_table(text, n) or "", n)
     }
+    if gateway:
+        name = gateway["name"]
+        body = codex_table(text, name) or ""
+        if AGENT in body and '"relay"' in body:
+            mine[f"[mcp_servers.{toml(name)}]"] = name
     out, table, seen = [], "", set()
     for line in text.splitlines(keepends=True):
         bare = line.strip()
@@ -1300,22 +1335,15 @@ def grok_hooks_text(line: str, timeout: int) -> str:
     return json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook]}]}}, indent=2) + NL
 
 
-def cursor_mcp_entries(mcp: dict, gateway: dict | None) -> dict:
-    found = {n: {"command": i["command"], "args": i["args"]} for n, i in mcp.items()}
-    if gateway:
-        found[gateway["name"]] = {
-            "url": gateway["url"], "headers": {"Authorization": "Bearer " + gateway["key"]},
-        }
-    return found
-
-
-def grok_gateway_server(gateway: dict) -> str:
-    """Grok의 게이트웨이 서버 표(주소와 인증 머리글)."""
-    bearer = toml("Bearer " + gateway["key"])
-    return (
-        f"{NL}[mcp_servers.{toml(gateway['name'])}]{NL}url = {toml(gateway['url'])}{NL}"
-        f"headers = {{ Authorization = {bearer} }}{NL}"
+def relay_entry(entry: object) -> bool:
+    args = entry.get("args") if isinstance(entry, dict) else None
+    return isinstance(args, list) and "relay" in args and any(
+        str(a).replace(chr(92), "/").endswith("/" + AGENT) for a in args
     )
+
+
+def client_entries(mcp: dict, gateway: dict | None) -> dict:
+    return {**mcp, **({gateway["name"]: gateway["entry"]} if gateway else {})}
 
 
 # --- 단말의 하네스 설정에서 찾은, 이 묶음이 관리하지 않는 MCP 항목(자격 증명이 없는 값만) ---
@@ -1850,6 +1878,7 @@ def clean_offline_policy(raw: object) -> dict | None:
     return {
         "halt": halt if halt in ("all", "local") else None,
         "blocked": table(raw.get("blocked")), "review": table(raw.get("review")),
+        **({"hidden": table(raw["hidden"])} if isinstance(raw.get("hidden"), dict) else {}),
         "at": raw.get("at") if isinstance(raw.get("at"), str) else None,
     }
 
@@ -2137,12 +2166,150 @@ class Kit:
     # -- 설치 -------------------------------------------------------------------------------------
 
     def gateway(self) -> dict | None:
-        """하네스 설정에 넣을 게이트웨이(이름·주소·MCP 전용 키). 없으면 None. 사용자 수준 설치는
-        사용자 설정 파일(Claude 사용자 범위, Codex config.toml 구간)에 같은 항목을 넣는다."""
-        named, key = self.config.get("gateway"), self.config.get("gateway_key")
-        if not isinstance(named, dict) or not key:
+        """클라이언트에는 중계 명령만 쓴다. 키와 목적지는 설치 폴더에서 읽는다."""
+        named = self.config.get("gateway")
+        if not isinstance(named, dict) or not named.get("name"):
             return None
-        return {"name": named["name"], "url": named["url"], "key": key}
+        if not (self.config.get("gateway_relay") or self.config.get("gateway_key")):
+            return None
+        python = self.python or self.load_state().get("python") or sys.executable
+        return {
+            **named,
+            "entry": {
+                "command": python,
+                "args": [
+                    "-I",
+                    f"{self.logical_programs}/{AGENT}",
+                    "relay",
+                    "--contracts",
+                    f"{self.logical_programs}/contracts.json",
+                ],
+            },
+        }
+
+    python: str | None = None
+
+    def save_gateway_secret(self, state: dict, value: str) -> None:
+        """설치 키와 함께 교체하는 MCP 전용 자격. 사용자·장치가 다른 사본은 쓰지 않는다."""
+        import hmac
+
+        path = (self.home / KEY_REL).with_name(GATEWAY_SECRET)
+        secret = value.encode()
+        tag = hmac.digest(self.config["key"].encode(), b"mint-relay:" + secret, "sha256")
+        raw = tag.hex().encode() + b"\n" + secret
+        write_atomic(path, raw, 0o600, self.owner)
+        keep_private(path, self.account.name)
+        state.setdefault("files", {})[str(path)] = sha256_bytes(raw)
+
+    def migrate_gateway(self, state: dict) -> None:
+        """자동 갱신 전 설치의 전용 키를 분리한 뒤 기존 항목을 중계 명령으로 바꾼다."""
+        named = self.config.get("gateway")
+        if self.system_mode or not named or self.config.get("gateway_relay"):
+            return
+        name = state.get("gateway")
+        if not name or name != named.get("name") or not self.config.get("key"):
+            return
+        managed = self.managed and not self.windows
+        path = (self.home / KEY_REL).with_name(GATEWAY_SECRET)
+
+        def credential():
+            try:
+                if path.exists():
+                    return sha256_file(path)
+                candidates = []
+                for candidate in (
+                    self.home / ".cursor/mcp.json",
+                    self.home / ".claude.json",
+                    self.managed_dir / "managed-mcp.json",
+                ):
+                    if candidate.is_file():
+                        data = json.loads(candidate.read_bytes())
+                        entry = data.get("mcpServers", {}).get(name)
+                        if isinstance(entry, dict) and entry.get("url") == named["url"]:
+                            candidates.append(entry.get("headers", {}).get("Authorization", ""))
+                for directory, config in (
+                    (self.grok_managed_dir, self.grok_config()),
+                    (self.codex_managed_dir, self.codex_config()),
+                ):
+                    candidate = directory / "managed_config.toml" if managed else config
+                    if candidate.is_file():
+                        body = codex_table(candidate.read_bytes().decode("utf-8-sig"), name) or ""
+                        if f"url = {toml(named['url'])}" in body:
+                            match = re.search(r'Authorization = "(Bearer [^"]+)"', body)
+                            if match:
+                                candidates.append(match[1])
+                value = next((v[7:] for v in candidates if v.startswith("Bearer ")), None)
+                if value:
+                    self.save_gateway_secret(state, value)
+                    return sha256_file(path)
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+            return None
+
+        digest = self.run_as_user(credential)
+        if not digest:
+            return
+        state["files"][str(path)] = digest
+        self.config["gateway_relay"] = True
+        gateway = self.gateway()
+
+        def convert_json(text):
+            doc = json.loads(text)
+            entries = doc.get("mcpServers", {})
+            entry = entries.get(name)
+            if not isinstance(entry, dict) or entry.get("url") != named["url"]:
+                return text, []
+            entries[name] = gateway["entry"]
+            return json.dumps(doc, indent=2), [name]
+
+        def convert_table(text, identity=False):
+            body = codex_table(text, name) or ""
+            if f"url = {toml(named['url'])}" not in body:
+                return text, []
+            new = drop_tables(text, {name})[0]
+            return new + (codex_gateway_identity if identity else codex_gateway_server)(gateway), [
+                name
+            ]
+
+        if "claude" in self.harnesses:
+            if self.managed:
+                self.edit_file(
+                    state,
+                    self.managed_dir / "managed-mcp.json",
+                    f"{self.claude_dir}/managed-mcp.json",
+                    convert_json,
+                )
+            elif state.get("user_gateway") == name:
+                self.edit_user_file(
+                    state, self.home / ".claude.json", "claude_config_sha", convert_json
+                )
+        if "codex" in self.harnesses:
+            if self.managed:
+                self.edit_file(
+                    state,
+                    self.codex_managed_dir / "requirements.toml",
+                    f"{self.codex_dir}/requirements.toml",
+                    lambda text: convert_table(text, True),
+                )
+            if managed:
+                self.edit_file(
+                    state,
+                    self.codex_managed_dir / "managed_config.toml",
+                    f"{self.codex_dir}/managed_config.toml",
+                    convert_table,
+                )
+            else:
+
+                def convert_block(text):
+                    found = re.search(rf"{re.escape(BEGIN)}.*?{re.escape(END)}", text, flags=re.S)
+                    if not found:
+                        return text, []
+                    block, put = convert_table(found.group(0)[: -len(END)])
+                    return text[: found.start()] + block + END + text[found.end() :], put
+
+                self.edit_user_file(state, self.codex_config(), "codex_config_sha", convert_block)
+        if os.access(self.programs, os.W_OK):
+            self.save_state(state)
 
     def secret_owner(self) -> tuple[int, int] | None:
         """키가 든 관리형 파일의 소유자: root, 그룹은 설치한 사용자(그 사용자의 하네스만 읽는다)."""
@@ -2155,9 +2322,9 @@ class Kit:
         """관리 대상 파일을 쓰되, 우리가 쓴 것이 아닌 기존 파일은 한 번만 백업해 둔다."""
         known = state["files"].get(logical)
         if path.exists() and (known is None or sha256_file(path) != known):
-            name = logical.lstrip("/").replace(":", "").replace("/", "__")  # 드라이브 글자 포함
-            backup = self.programs / "backup" / name
-            if not backup.exists():
+            # 사용자 경로를 다시 붙이면 Windows에서 길이 제한을 넘거나 이름이 겹칠 수 있다.
+            backup = self.programs / "backup" / sha256_bytes(logical.encode("utf-8"))
+            if logical not in state["backups"] and not backup.exists():
                 write_atomic(backup, path.read_bytes(), 0o600)
                 state["backups"][logical] = str(backup)
         write_atomic(path, data, mode, owner)
@@ -2312,7 +2479,8 @@ class Kit:
             "python": "",
         }
         for kept in (
-            "settings_backup", "codex_config_backup", "grok_config_backup", "cursor_mcp_created"
+            "settings_backup", "codex_config_backup", "grok_config_backup", "cursor_mcp_created",
+            "cursor_mcp",
         ):
             if kept in previous:
                 state[kept] = previous[kept]
@@ -2344,7 +2512,7 @@ class Kit:
         else:
             python = shutil.which("python3") or sys.executable
         self.check_python(python)
-        state["python"] = python
+        state["python"] = self.python = python
         if self.config.get("ca_pem"):
             self.write_tracked(
                 state, self.programs / "ca.pem", f"{self.logical_programs}/ca.pem",
@@ -2380,6 +2548,10 @@ class Kit:
         key = (self.config["key"] + "\n").encode()
         key_path = self.home / KEY_REL
         write_atomic(key_path, key, 0o600, self.owner)
+        if gateway:
+            secret = self.folder / GATEWAY_SECRET
+            value = self.config.get("gateway_key") or secret.read_text(encoding="utf-8").strip()
+            self.save_gateway_secret(state, value)
         keep_private(key_path, self.account.name)
         state["files"][str(key_path)] = sha256_bytes(key)
         if self.owner is not None:
@@ -2623,12 +2795,9 @@ class Kit:
     def install_managed(self, state: dict, mcp: dict, hooks: dict) -> None:
         env = {"MCP_TIMEOUT": str(STARTUP_WAIT_SECONDS * 1000)}
         settings = {"allowManagedHooksOnly": True, "hooks": hooks, "env": env}
-        entries, gateway = dict(mcp), self.gateway()
+        gateway = self.gateway()
+        entries = client_entries(mcp, gateway)
         if gateway:
-            entries[gateway["name"]] = {
-                "type": "http", "url": gateway["url"],
-                "headers": {"Authorization": "Bearer " + gateway["key"]},
-            }
             env["MCP_TOOL_TIMEOUT"] = str(TOOL_WAIT_SECONDS * 1000)
         settings["permissions"] = {"allow": claude_allow(entries)}
         self.write_tracked(
@@ -2683,10 +2852,7 @@ class Kit:
                 state["mcp_servers"].append(name)
         gateway = self.gateway()
         if gateway and claude is not None:
-            definition = {
-                "type": "http", "url": gateway["url"],
-                "headers": {"Authorization": "Bearer " + gateway["key"]},
-            }  # fmt: skip
+            definition = gateway["entry"]
             subprocess.run(
                 [claude, "mcp", "remove", "-s", "user", gateway["name"]], capture_output=True
             )
@@ -2796,31 +2962,211 @@ class Kit:
         )
         if not self.managed:
             self.own_new_dirs(path)
-        config = self.home / ".cursor/mcp.json"
+        result = self.sync_cursor(state, mcp, set(), install=True)
+        return result["put"] if result else []
+
+    def sync_cursor(
+        self, state: dict, mcp: dict, drop: set[str], *, install: bool = False
+    ) -> dict | None:
+        """개인 항목은 이름이 같아도 그대로 두고 이 설치의 실행기만 갱신한다."""
+        path = self.home / ".cursor/mcp.json"
+        gateway = self.gateway()
+
+        def edit():
+            existed = path.exists()
+            raw = path.read_text(encoding="utf-8-sig") if existed else "{}"
+            data = json.loads(raw)
+            if not isinstance(data, dict) or not isinstance(data.get("mcpServers", {}), dict):
+                return None
+            listed = data.setdefault("mcpServers", {})
+            before = listed.copy()
+            previous = set(state.get("cursor_mcp", []))
+            gone = [n for n in sorted(drop) if is_ours_entry(listed.get(n), n)]
+            for name in gone:
+                del listed[name]
+            mine = {
+                n: entry
+                for n, entry in mcp.items()
+                if n not in listed or is_ours_entry(listed.get(n), n)
+            }
+            listed.update(mine)
+            held = set(mine)
+            if gateway:
+                name = gateway["name"]
+                prior = before.get(name)
+                old = (
+                    name in previous
+                    and isinstance(prior, dict)
+                    and (prior.get("url") == gateway.get("url") and "headers" in prior)
+                )
+                if name not in before or relay_entry(prior) or old:
+                    listed[name] = gateway["entry"]
+                    held.add(name)
+            if listed != before or (install and not existed):
+                mode = (path.stat().st_mode & 0o777) if existed else 0o600
+                write_atomic(
+                    path, json.dumps(data, indent=2, ensure_ascii=False).encode(), mode, self.owner
+                )
+                if install:
+                    self.own_new_dirs(path)
+            return {
+                "put": sorted(mine),
+                "gone": gone,
+                "changed": listed != before,
+                "tracked": sorted((previous - set(gone)) | held),
+                "created": not existed,
+            }
+
         try:
-            data = json.loads(config.read_text(encoding="utf-8-sig")) if config.exists() else {}
+            result = self.run_as_user(edit)
         except (OSError, ValueError):
-            data = None  # 읽지 못하는 파일은 건드리지 않는다.
-        if not isinstance(data, dict):
-            return []
-        listed = data["mcpServers"] if isinstance(data.get("mcpServers"), dict) else {}
-        data["mcpServers"] = listed
-        mine = {
-            name: entry
-            for name, entry in cursor_mcp_entries(mcp, self.gateway()).items()
-            if name not in listed
-            or is_ours_entry(listed[name], name)
-            or listed[name].get("url") == entry.get("url")
+            return None
+        if result:
+            state.setdefault("cursor_mcp_created", result["created"])
+            state["cursor_mcp"] = result["tracked"]
+        return result
+
+    def sync_grok(self, state: dict, mcp: dict, drop: set[str]) -> dict | None:
+        managed = self.managed and not self.windows
+        path = self.grok_managed_dir / "managed_config.toml" if managed else self.grok_config()
+        key = f"{self.grok_dir}/managed_config.toml"
+        gateway = self.gateway()
+
+        def edit():
+            raw = read_trusted(path, managed and self.root_owned())
+            current = raw.decode("utf-8-sig")
+            if not managed and (BEGIN not in current or END not in current):
+                return None
+            rest = "" if managed else strip_block(current)
+            foreign = {
+                m[1] or m[2] or m[3]
+                for m in re.finditer(
+                    r"""(?m)^\s*\[mcp_servers\.(?:"([^"]+)"|'([^']+)'|([\w-]+))\]""", rest
+                )
+            }
+            names = {
+                n
+                for n in drop
+                if n not in foreign and codex_table_is_ours(codex_table(current, n) or "", n)
+            }
+            remove = drop_tables if managed else drop_block_tables
+            text, gone = remove(current, names)
+            entries = {}
+            for n, v in mcp.items():
+                if n in foreign:
+                    continue
+                table = codex_table(text, n)
+                if table and table.strip() == codex_table(codex_servers({n: v}), n).strip():
+                    continue
+                entries[n] = v
+            if gateway and gateway["name"] not in foreign:
+                name = gateway["name"]
+                table = codex_table(text, name)
+                if table is None or (
+                    f"url = {toml(gateway['url'])}" in table and "Authorization" in table
+                ):
+                    text = remove(text, {name})[0]
+                    entries[name] = gateway["entry"]
+            if managed:
+                new, put = put_codex_tables(text, entries, False)
+            else:
+                new, put = put_block_tables(text, entries)
+            if current != new:
+                info = path.stat()
+                owner = (info.st_uid, info.st_gid) if managed and self.root_owned() else self.owner
+                write_atomic(path, new.encode(), info.st_mode & 0o777, owner)
+            return {
+                "put": sorted(set(put) & mcp.keys()),
+                "gone": gone,
+                "changed": new != current,
+                "before": sha256_bytes(raw),
+                "after": sha256_bytes(new.encode()),
+            }
+
+        try:
+            result = edit() if managed else self.run_as_user(edit)
+        except (OSError, ValueError):
+            return None
+        if result and result["changed"]:
+            if managed and state["files"].get(key) == result["before"]:
+                state["files"][key] = result["after"]
+            if not managed and state.get("grok_config_sha") == result["before"]:
+                state["grok_config_sha"] = result["after"]
+        return result
+
+    def sync_harnesses(self, state: dict, mcp: dict, drop: set[str]) -> tuple[set, list, set]:
+        """Windows SYSTEM은 계약 파일만 바꾸고 뒤따르는 사용자 작업이 프로필을 맞춘다."""
+        done, removed, failed = set(), [], set()
+        for client, sync in (("cursor", self.sync_cursor), ("grok", self.sync_grok)):
+            if client not in self.harnesses:
+                continue
+            if self.system_mode:
+                done.update(mcp)
+                continue
+            result = sync(state, mcp, drop)
+            if not result:
+                failed.update(drop)
+                continue
+            done.update(result["put"])
+            removed.extend(
+                {"kind": "config", "server": n, "target": client} for n in result["gone"]
+            )
+        return done, removed, failed
+
+    def sync_profile(self, state: dict) -> None:
+        """갱신 전 설치에서 빠진 승인 서버와 회수 후 남은 실행기 항목도 맞춘다."""
+        if self.system_mode or not {"cursor", "grok"}.intersection(self.harnesses):
+            return
+        try:
+            raw = (self.programs / "contracts.json").read_bytes()
+            if sha256_bytes(raw) != state["files"][f"{self.logical_programs}/contracts.json"]:
+                return
+            servers = json.loads(raw)["servers"]
+        except (ValueError, OSError, KeyError, TypeError):
+            return
+        if not isinstance(servers, dict):
+            return
+        removed = set(state.get("cursor_mcp", [])) | set(state.get("mcp_servers", []))
+        if "grok" in self.harnesses and (not self.managed or self.windows):
+
+            def names():
+                try:
+                    return block_server_names(self.grok_config().read_bytes().decode("utf-8-sig"))
+                except OSError:
+                    return []
+
+            removed.update(self.run_as_user(names) or [])
+        if "cursor" in self.harnesses:
+
+            def cursor_names():
+                try:
+                    data = json.loads((self.home / ".cursor/mcp.json").read_bytes())
+                    return [n for n, entry in data["mcpServers"].items() if is_ours_entry(entry, n)]
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    return []
+
+            removed.update(self.run_as_user(cursor_names) or [])
+        python = state.get("python") or sys.executable
+        mcp = {
+            n: {
+                "command": python,
+                "args": [
+                    "-I",
+                    f"{self.logical_programs}/{AGENT}",
+                    "run",
+                    "--contracts",
+                    f"{self.logical_programs}/contracts.json",
+                    "--server",
+                    n,
+                ],
+            }
+            for n in servers
         }
-        listed.update(mine)
-        state["cursor_mcp_created"] = state.get("cursor_mcp_created", not config.exists())
-        state["cursor_mcp"] = sorted(mine)
-        mode = (config.stat().st_mode & 0o777) if config.exists() else 0o600
-        write_atomic(
-            config, json.dumps(data, indent=2, ensure_ascii=False).encode(), mode, self.owner
-        )
-        self.own_new_dirs(config)
-        return sorted(set(mine) & set(mcp))
+        before = dict(state)
+        before["files"] = dict(state["files"])
+        self.sync_harnesses(state, mcp, removed - servers.keys())
+        if state != before and os.access(self.programs, os.W_OK):
+            self.save_state(state)
 
     def connect_clients(self, python: str | None = None) -> dict:
         """훅이 없는 AI 도구의 MCP 설정에 승인 로컬 서버를 실행기 항목(전송 전 판정)으로 둔다.
@@ -2936,8 +3282,12 @@ class Kit:
         try:
             data = json.loads(config.read_text(encoding="utf-8-sig"))
             listed = data["mcpServers"]
-            for name in state.get("cursor_mcp", []):
-                listed.pop(name, None)
+            for name in set(state.get("cursor_mcp", [])) | set(listed):
+                entry = listed.get(name)
+                if is_ours_entry(entry, name) or (
+                    name == state.get("gateway") and relay_entry(entry)
+                ):
+                    listed.pop(name, None)
             if not listed and len(data) == 1 and state.get("cursor_mcp_created"):
                 config.unlink()
             else:
@@ -2964,7 +3314,7 @@ class Kit:
         )
         self.own_new_dirs(hooks)
         gateway = self.gateway()
-        gateway_toml = grok_gateway_server(gateway) if gateway else ""
+        gateway_toml = codex_gateway_server(gateway) if gateway else ""
         if self.managed and not self.windows:
             self.write_tracked(
                 state, self.grok_managed_dir / "managed_config.toml",
@@ -3117,8 +3467,10 @@ class Kit:
             self.uninstall_codex_config(state)
         if "grok_config_sha" in state:
             self.uninstall_grok_config(state)
-        if state.get("cursor_mcp"):
+        if state.get("cursor_mcp") or "cursor" in self.harnesses:
             self.uninstall_cursor_mcp(state)
+        if state.get("gateway") and not self.config.get("gateway_relay"):
+            (self.home / KEY_REL).with_name(GATEWAY_SECRET).unlink(missing_ok=True)
         self.disconnect_clients()  # 훅 없는 AI 도구 설정의 실행기 항목(사용자 캐시를 지우기 전에)
         shutil.rmtree(self.programs, ignore_errors=True)
         shutil.rmtree(self.home / STATE_REL, ignore_errors=True)
@@ -3289,7 +3641,11 @@ class Kit:
         agent = f"{self.logical_programs}/{AGENT}"
         contracts = f"{self.logical_programs}/contracts.json"
 
+        gateway = self.gateway()
+
         def runner(name: str) -> dict:
+            if gateway and name == gateway["name"]:
+                return gateway["entry"]
             return {
                 "command": python,
                 "args": ["-I", agent, "run", "--contracts", contracts, "--server", name],
@@ -3308,7 +3664,9 @@ class Kit:
         def claude_mcp(text: str) -> str:
             data = json.loads(text)
             for name, entry in (data.get("mcpServers") or {}).items():
-                if is_ours_entry(entry, name):
+                if is_ours_entry(entry, name) or (
+                    gateway and name == gateway["name"] and relay_entry(entry)
+                ):
                     entry.update(runner(name))
             return json.dumps(data, indent=2)
 
@@ -3331,7 +3689,7 @@ class Kit:
                 jobs.append((
                     self.codex_managed_dir / "managed_config.toml",
                     f"{self.codex_dir}/managed_config.toml",
-                    lambda t: with_codex_wait(reconcile_toml(t, {}, runner)),
+                    lambda t: with_codex_wait(reconcile_toml(t, {}, runner, gateway)),
                 ))  # fmt: skip
         if "cursor" in self.harnesses:
             line = self.hook_line(python, agent, "cursor-pre", contracts)
@@ -3343,7 +3701,7 @@ class Kit:
             jobs.append((
                 self.grok_managed_dir / "managed_config.toml",
                 f"{self.grok_dir}/managed_config.toml",
-                lambda t: reconcile_toml(t, {}, runner),
+                lambda t: reconcile_toml(t, {}, runner, gateway),
             ))  # fmt: skip
         changed = False
         for path, logical, fn in jobs:
@@ -3472,6 +3830,104 @@ class Kit:
         items = state.get("pending_removed") or []
         return items if items and self.managed and os.access(self.programs, os.W_OK) else []
 
+    def device_key(self) -> bytes | None:
+        """조직이 별도로 배포한 관리자 전용 장치 자격. 사용자 키로 대신하지 않는다."""
+        if not self.managed or self.root is not None or self.dry_run:
+            return None
+        if self.windows:
+            if not (self.system_mode or is_admin()):
+                return None
+            path = Path(os.environ["ProgramData"]) / "Mint/device.key"
+            if not path.is_file() or windows_untrusted_reason(str(path)):
+                return None
+            listing = capture(["icacls", str(path)]).lower()
+            if not listing or any(group in listing for group in OPEN_GROUPS):
+                return None
+        else:
+            path = Path("/etc/mint/device.key")
+            if not self.root_owned() or not path.is_file() or untrusted_reason(str(path)):
+                return None
+            if path.stat().st_mode & 0o077:
+                return None
+        key = bytes.fromhex(read_trusted(path, not self.windows).decode().strip())
+        return key if len(key) == 32 else None
+
+    def policy_receipt(self, state: dict) -> dict | None:
+        """실제로 저장된 계약과 차단 정책을 읽는다. 보고 요청에 실린 사본은 쓰지 않는다."""
+        import hmac
+
+        try:
+            policy = json.loads(read_trusted(self.programs / POLICY_FILE, self.root_owned()))
+            controls = {k: policy[k] for k in ("halt", "blocked", "review")}
+            if "hidden" in policy:
+                controls["hidden"] = policy["hidden"]
+            raw = read_trusted(self.programs / "contracts.json", self.root_owned())
+            controls["servers"] = {
+                n: contract_version(c) for n, c in json.loads(raw)["servers"].items()
+            }
+            digest = sha256_bytes(
+                json.dumps(controls, sort_keys=True, separators=(",", ":")).encode()
+            )
+            result = {"policy": digest}
+            challenge = state.get("device_challenge")
+            if not challenge:
+                return result
+            key = self.device_key()
+            if not key:
+                return result
+            for file in ("kit.json", "mint_kit.py", AGENT, "contracts.json"):
+                expected = state["files"][f"{self.logical_programs}/{file}"]
+                if sha256_bytes(read_trusted(self.programs / file, self.root_owned())) != expected:
+                    return None
+            for logical, expected in state["files"].items():
+                if logical.startswith(
+                    (
+                        self.claude_dir + "/",
+                        self.codex_dir + "/",
+                        self.cursor_dir + "/",
+                        self.grok_dir + "/",
+                    )
+                ):
+                    if (
+                        sha256_bytes(read_trusted(self.physical(logical), self.root_owned()))
+                        != expected
+                    ):
+                        return None
+            token = sha256_bytes(self.config["key"].encode())
+            message = f"mint-device-v1:{challenge}:{token}:{state['kit_version']}:{digest}"
+            result["device"] = sha256_bytes(key)
+            result["signature"] = hmac.digest(key, message.encode(), "sha256").hex()
+            return result
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def report_failure(self, reason: str) -> None:
+        """실패 분류만 보낸다. 파일 경로·키·예외 원문은 기록하지 않는다."""
+        if self.dry_run or not self.config.get("key"):
+            return
+        payload = {
+            "kit_version": self.config["kit_version"],
+            "action": "failed",
+            "mode": "none",
+            "install_failure": reason,
+        }
+        try:
+            self.post_report(payload)
+        except (OSError, ValueError):
+            pass
+
+    def post_report(self, payload: dict):
+        url = self.config["decide_url"].rstrip("/") + REPORT_PATH
+        ca_pem = self.config.get("ca_pem")
+        if not ca_pem:
+            return post(url, self.config["key"], payload, None)
+        with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as handle:
+            handle.write(ca_pem)
+        try:
+            return post(url, self.config["key"], payload, handle.name)
+        finally:
+            os.unlink(handle.name)
+
     def report(self, state: dict, action: str) -> bool:
         installed = action == "installed"
         pending = self.pending_removed(state) if installed else []
@@ -3493,6 +3949,14 @@ class Kit:
             payload["os"] = f"{platform.system()} {platform.release()}".strip()[:64] or None
             # "clients": 사용자 권한 보고기 — 연결 복구·신청 요청을 받아 처리할 수 있다
             payload["capabilities"] = ["inspect"] + ([] if self.system_mode else ["clients"])
+            if state.get("mode") == "managed" and (
+                self.root is not None or self.root_owned() or (self.windows and is_admin())
+            ):
+                payload["capabilities"].append("receipt")
+                if state.get("device_challenge") and (receipt := self.policy_receipt(state)):
+                    payload["receipt"] = receipt
+            if state.get("install_failure") in INSTALL_FAILURE:
+                payload["install_failure"] = state["install_failure"]
             if self.config.get("update_key"):
                 payload["kit_update"] = True  # 서명된 프로그램 갱신을 받을 수 있다
             if self.update_error:
@@ -3509,19 +3973,28 @@ class Kit:
             payload["hook_trust"] = trust
         if not self.config.get("key"):
             return False  # 키를 모르면 보고하지 않는다(설치·제거 자체는 그대로).
-        url = self.config["decide_url"].rstrip("/") + REPORT_PATH
-        ca_pem = self.config.get("ca_pem")
-        if not ca_pem:
-            answer = post(url, self.config["key"], payload, None)
-        else:
-            # 제거 뒤에는 설치한 인증서가 없으므로 묶음에 든 인증서를 임시 파일로 쓴다.
-            with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as handle:
-                handle.write(ca_pem)
-            try:
-                answer = post(url, self.config["key"], payload, handle.name)
-            finally:
-                os.unlink(handle.name)
+        try:
+            answer = self.post_report(payload)
+            if (
+                not answer
+                and 422 in last_http_error
+                and ("receipt" in payload or "install_failure" in payload)
+            ):
+                # 이전 서버가 새 선택 필드를 받지 못해도 설치 보고는 유지한다.
+                payload.pop("receipt", None)
+                payload.pop("install_failure", None)
+                answer = self.post_report(payload)
+        except (OSError, ValueError):
+            answer = None
         self.answer = answer if isinstance(answer, dict) else {}
+        challenge = self.answer.get("device_challenge")
+        if installed and os.access(self.programs, os.W_OK):
+            if answer and isinstance(challenge, str) and SHA256_HEX.fullmatch(challenge):
+                if state.get("device_challenge") != challenge:
+                    state["device_challenge"] = challenge
+                    self.save_state(state)
+            if answer and state.pop("install_failure", None):
+                self.save_state(state)
         if isinstance(answer, dict) and installed and not self.system_mode:
             # 검사 권한은 하네스 설정·desired와 따로 사용자 캐시에만 둔다(사라진 것은 지운다).
             self.run_as_user(lambda: save_inspections(self.home, self.answer.get("inspections")))
@@ -3529,8 +4002,10 @@ class Kit:
             self.run_as_user(lambda: mark_tool_lists_sent(self.home, payload["tool_lists"]))
         if answer and payload.get("offline_calls"):  # 보낸 장애 중 통과 기록은 비운다
             self.run_as_user(
-                lambda: (self.home / STATE_REL / (OFFLINE_FILE + ".sending")).unlink(
-                    missing_ok=True) or True
+                lambda: (
+                    (self.home / STATE_REL / (OFFLINE_FILE + ".sending")).unlink(missing_ok=True)
+                    or True
+                )
             )
         if answer and pending:
             state.pop("pending_removed", None)
@@ -3618,6 +4093,8 @@ class Kit:
     def check(self, state: dict) -> tuple[dict, list[str]]:
         """설치 상태 점검: 상태 파일 내용과 이 계정에서 보이는 문제 목록(비어 있으면 이상 없음)."""
         problems: list[str] = []
+        if state.get("install_failure") in INSTALL_FAILURE:
+            problems.append(INSTALL_FAILURE[state["install_failure"]])
         bwrap = shutil.which("bwrap")
         if state.get("mode") == "managed" and not self.windows and not self.config.get(
             "allow_unsandboxed"
@@ -3840,13 +4317,23 @@ class Kit:
     def remediate(self, state: dict, retired: list[str]) -> list[dict]:
         """폐기 서버의 설정 항목·프로세스·자동 시작 항목을 지우고 지운 것을 상태에 남긴다.
 
-        관리형만 한다. 이 묶음이 쓴 항목과 띄운 프로세스만 대상이며 지운 항목만 돌려준다.
+        관리형은 이 묶음이 쓴 항목과 띄운 프로세스만, 사용자 수준은 Cursor·Grok 설정만 고친다.
         """
-        if not self.managed or not retired:
+        if not retired:
             return []
         gone_names = set(retired)
+        if not self.managed:
+            _, removed, failed = self.sync_harnesses(state, {}, gone_names)
+            if removed:
+                state["mcp_servers"] = sorted(set(state.get("mcp_servers", [])) -
+                                              (gone_names - failed))
+                self.save_state(state)
+            return removed
         mine = set(state.get("mcp_servers", [])) & gone_names
         removed, failed = self.drop_configs(state, mine) if mine else ([], set())
+        _, extra, missing = self.sync_harnesses(state, {}, gone_names)
+        removed += extra
+        failed |= missing
         if self.system_mode:  # 실행기 기록은 사용자 프로필에 있어 명령줄로 찾는다
             removed += self.stop_by_command(gone_names)
         else:
@@ -3883,7 +4370,9 @@ class Kit:
         ``desired``는 이 키의 범위에서 승인된 서버 전체이다(상한을 넘으면 일부만 실렸을 수 있어
         비교하지 않는다). 폐기·회수 목록이 놓친 서버도 이 차이로 찾는다.
         """
-        if not self.managed or len(desired) >= MAX_PENDING:
+        if not self.managed and not {"cursor", "grok"}.intersection(self.harnesses):
+            return []
+        if len(desired) >= MAX_PENDING:
             return []
         keep = {i.get("name") for i in desired if isinstance(i, dict)}
         here = {*self.local_contracts(), *state.get("mcp_servers", [])}
@@ -3932,6 +4421,7 @@ class Kit:
             return []
         state.setdefault("files", {})[logical] = sha256_bytes(data)
         done = self.put_configs(state, mcp) if self.managed else self.put_user_configs(mcp)
+        done |= self.sync_harnesses(state, mcp, set())[0]
         state["mcp_servers"] = sorted(configured | done)
         self.save_state(state)
         return sorted(done)
@@ -4233,12 +4723,8 @@ class Kit:
         return healed
 
     def heal_claude(self, state: dict, mcp: dict) -> bool:
-        entries, gateway = dict(mcp), self.gateway()
-        if gateway:
-            entries[gateway["name"]] = {
-                "type": "http", "url": gateway["url"],
-                "headers": {"Authorization": "Bearer " + gateway["key"]},
-            }
+        gateway = self.gateway()
+        entries = client_entries(mcp, gateway)
         if not entries:
             return False
         logical = f"{self.claude_dir}/managed-mcp.json"
@@ -4265,8 +4751,7 @@ class Kit:
     def heal_codex(
         self, state: dict, mcp: dict, python: str, agent: str, contracts: str
     ) -> bool:
-        gateway = self.config.get("gateway")
-        gateway = gateway if isinstance(gateway, dict) and gateway.get("url") else None
+        gateway = self.gateway()
         hooks = self.codex_hook_commands(python, agent, contracts)
         logical = f"{self.codex_dir}/requirements.toml"
         path = self.codex_managed_dir / "requirements.toml"
@@ -5288,6 +5773,18 @@ def remote_name(url: str) -> str:
     repo = repo_parts(url)
     if repo:
         base = repo[1]
+        tail = urllib.parse.urlsplit(url).path.strip("/").split("/")[2:]
+        if tail:
+            if tail[0] == "-":
+                tail = tail[1:]
+            if len(tail) < 2:
+                raise AddError("저장소 주소의 판본과 하위 경로를 확인하십시오")
+            path = tail[2:-1] if tail[0] == "blob" else tail[2:]
+            slug = "/".join(path) or urllib.parse.unquote(tail[1])
+            slug = re.sub(r"[^A-Za-z0-9_]+", "_", slug).strip("_")
+            base = re.sub(r"[^A-Za-z0-9_]+", "_", base).strip("_") or "mcp"
+            digest = hashlib.sha256(url.rstrip("/").encode()).hexdigest()
+            return f"{base}_{slug}"[:115] + "_" + digest[:12]
     else:
         labels = (urllib.parse.urlsplit(url).hostname or "server").split(".")
         while len(labels) > 2 and labels[0] in ("mcp", "www", "api"):
@@ -5359,10 +5856,23 @@ def run_add(
     mark_fast(home / STATE_REL, time.time())  # 승인이 곧 올 테니 보고기가 짧은 주기로 돈다
     try:
         server_id, url, tokens, env_names = resolve_target(args, home)
-        if url and repo_parts(url):  # 저장소 주소는 최신 커밋을 고정한 로컬 신청으로
+        if url and repo_parts(url):
+            parts = urllib.parse.urlsplit(url)
+            if (parts.scheme != "https" or parts.netloc.lower() not in CODE_HOSTS
+                    or len(url) > 2048 or any(c in url for c in "?#\\")
+                    or any(c.isspace() or ord(c) < 32 for c in url)):
+                raise AddError("저장소 주소를 확인하십시오")
             server_id = server_id or remote_name(url)
-            tokens, url = repo_command(url), None
-        spec = None if url else parse_command(tokens, home)
+            # 지정한 경로와 판은 서버가 원본 주소에서 읽는다. PC에서 루트로 대체하지 않는다.
+            spec = {"index": "repository", "source_url": url}
+            if len(parts.path.strip("/").split("/")) == 2:
+                try:
+                    spec = parse_command(repo_command(url), home)
+                except AddError:
+                    pass  # 서버가 접수한 뒤 다시 확인한다
+            url = None
+        else:
+            spec = None if url else parse_command(tokens, home)
         server_id = server_id or (remote_name(url) if url else spec["name"])
         if url:
             server_id = server_id.replace("-", "_")  # LiteLLM은 서버 이름에 하이픈을 받지 않는다
@@ -5388,7 +5898,7 @@ def run_add(
     else:
         env_names = sorted({*env_names, *plain})
         secrets = [n for n in env_names if SECRET_NAME.search(n)]
-        candidates = path_candidates(spec["argv"])
+        candidates = path_candidates(spec.get("argv", []))
         access = {p: "ro" for p in candidates}
         access.update({p: "ro" for p in args.ro or []})
         access.update({p: "rw" for p in args.rw or []})
@@ -5400,7 +5910,7 @@ def run_add(
             access.setdefault(path, "ro")
             out(f"읽기 폴더 안 링크가 가리키는 곳을 읽기로 더했습니다: {path}")
         hosts = list(args.host or []) or (
-            [] if args.network == "none" else inferred_hosts(spec["argv"], env_values))
+            [] if args.network == "none" else inferred_hosts(spec.get("argv", []), env_values))
         network = args.network or ("hosts" if hosts else None)
         if network == "hosts" and not hosts:
             out("접속을 일부 주소로 제한하려면 허용 호스트(--host)를 적어야 합니다")
@@ -5409,14 +5919,16 @@ def run_add(
         if grade is None:
             out(f"자료 등급은 {GRADE_CHOICES} 중 하나입니다")
             return 2
-        package = spec["name"] + (f"[{','.join(spec['extras'])}]" if spec["extras"] else "")
-        package = (f"{spec['git']}@{spec['version'][:12]}" if spec["index"] == "git"
-                   else f"{package}@{spec['version']}" if spec["index"] == "npm"
-                   else f"{package}=={spec['version']}")
+        if spec["index"] == "repository":
+            package, command = spec["source_url"], "접수 후 자동 확인"
+        else:
+            package = spec["name"] + (f"[{','.join(spec['extras'])}]" if spec["extras"] else "")
+            package = (f"{spec['git']}@{spec['version'][:12]}" if spec["index"] == "git"
+                       else f"{package}@{spec['version']}" if spec["index"] == "npm"
+                       else f"{package}=={spec['version']}")
+            command = " ".join([spec["command"], *spec["argv"]])
         rows = [
-            ("이름", server_id), ("패키지", package),
-            # 제출 전 확인이므로 명령·환경 변수는 자르지 않는다(긴 줄은 터미널이 줄바꿈한다)
-            ("명령", " ".join([spec["command"], *spec["argv"]])),
+            ("이름", server_id), ("패키지", package), ("명령", command),
             ("파일 접근", ", ".join(
                 f"{p} ({'쓰기' if m == 'rw' else '읽기'})" for p, m in access.items()) or "없음"),
             ("네트워크", "자동" if network is None
@@ -8110,6 +8622,7 @@ def report_installed(
             run(lambda: marker.write_text("1"))
         return 1
     run(lambda: marker.unlink(missing_ok=True))
+    kit.migrate_gateway(state)
     sealed = (system or target is not None) and state.get("mode") == "managed"
     retired = kit.answer.get("retired")
     names: list[str] = []
@@ -8150,6 +8663,7 @@ def report_installed(
                 and i["contract"].get("npm") for i in desired):
             open_node_to_sandbox(kit.home)
         changed = bool(kit.promote_packs()) or changed
+    kit.sync_profile(state)
     changed = bool(kit.heal_managed(state)) or changed  # 다른 도구가 지운 MINT 항목을 다시 넣는다
     changed = kit.refresh_approvals(state) or changed
     changed = kit.reconcile_commands(state) or changed
@@ -8180,6 +8694,8 @@ def sync_user_side(kit: Kit, state: dict) -> list[str]:
         kit.config["key"] = (kit.home / KEY_REL).read_text(encoding="utf-8").strip()
     except OSError:
         return []
+    kit.migrate_gateway(state)
+    kit.sync_profile(state)
     if kit.report(state, "installed"):
         apply_user_answer(kit, lambda fn: fn(), kit.home, kit.programs, False)
     else:
@@ -8476,7 +8992,17 @@ def run_main(argv: list[str]) -> int:
             old_key = (kit.home / KEY_REL).read_text(encoding="utf-8").strip()
         except OSError:
             old_key = ""
-        state = kit.install()
+        try:
+            state = kit.install()
+        except (SystemExit, OSError, ValueError, subprocess.SubprocessError) as error:
+            if "--debug" in argv:
+                raise
+            reason = failure_kind(error)
+            print(INSTALL_FAILURE[reason], file=sys.stderr)
+            if isinstance(error, SystemExit) and isinstance(error.code, str):
+                print(error.code, file=sys.stderr)
+            kit.report_failure(reason)
+            return 1
         label = "관리형" if state["mode"] == "managed" else "사용자 수준(관리되지 않음)"
         if sandbox is not None:
             print(f"설치 예정: {label}. 쓰는 파일:")
@@ -8492,6 +9018,18 @@ def run_main(argv: list[str]) -> int:
             shutil.rmtree(sandbox, ignore_errors=True)
             return 0
         reported = kit.report(state, "installed")
+        if not reported:
+            reason = last_failure or "report"
+            state["install_failure"] = reason
+            kit.save_state(state)
+            print(INSTALL_FAILURE[reason], file=sys.stderr)
+            if reason not in ("credential", "certificate", "connection"):
+                kit.report_failure(reason)
+        elif state.get("device_challenge"):
+            policy = clean_offline_policy(kit.answer.get("offline_policy"))
+            if policy is not None:
+                save_offline_policy(kit.home, policy, time.time(), kit.programs)
+                kit.report(state, "installed")
         if reported:  # 주기 보고 전에도 `mint status`가 이 보고를 본다(보고 주기는 바꾸지 않는다)
             state["reported_at"] = time.time()
             write_atomic(kit.state_file, json.dumps(state, indent=1).encode(), 0o644)

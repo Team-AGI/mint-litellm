@@ -53,6 +53,24 @@ class PackTests(unittest.TestCase):
             metadata=kwargs.get("metadata", self.metadata),
         )
 
+    def test_git_build_and_manifest_include_the_selected_subdirectory(self):
+        repo, sha = "https://github.com/o/r", "a" * 40
+        urls = []
+
+        def build(url, target):
+            urls.append(url)
+            self.download(url, target, "3.12")
+
+        spec = self.spec | {"index": "git", "git": repo, "version": sha,
+                            "branch": "dev", "subdirectory": "packages/sub"}
+        allow = self.allow + [{"kind": "egress_target", "value": host}
+                              for host in ("github.com", "codeload.github.com")]
+        _, manifest = packs.build_pack(spec, allow, packs_dir=self.temp.name,
+                                       download=self.download, build=build)
+        self.assertEqual(urls, [f"{repo}/archive/{sha}.zip#subdirectory=packages/sub"])
+        self.assertEqual(manifest["package"]["subdirectory"], "packages/sub")
+        self.assertEqual(manifest["package"]["branch"], "dev")
+
     def test_success(self):
         digest, manifest = self.build()
         raw = (Path(self.temp.name) / digest / "manifest.json").read_bytes()

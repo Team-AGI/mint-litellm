@@ -507,3 +507,57 @@ def test_the_offline_policy_blocks_a_suspended_server_and_an_ended_relation(fres
             await database.close()
 
     assert asyncio.run(run())["blocked"] == {"down-srv": ["*"]}
+
+
+
+def test_managed_report_needs_independent_proof_and_removal_clears_it(
+    fresh_db, plugin_dsn, monkeypatch
+):
+    import hmac
+
+    from mint_litellm.endpoint.evidence import Receipt
+
+    pytest.importorskip("psycopg_pool")
+    key = bytes(range(32))
+    monkeypatch.setenv("MINT_ENDPOINT_DEVICE_KEYS", key.hex())
+    with psycopg.connect(fresh_db) as admin:
+        admin.execute(
+            "INSERT INTO mint.endpoint_installs (instance_id, key_token, user_id, key_alias,"
+            " issued_by) VALUES (%s, 'kit', 'u1', 'mint-kit-device', 'u1')",
+            (INSTANCE,),
+        )
+
+    def status():
+        with psycopg.connect(fresh_db) as admin:
+            return admin.execute(
+                "SELECT verified_at IS NOT NULL, policy_match, install_failure"
+                " FROM mint.endpoint_installs WHERE key_token = 'kit'"
+            ).fetchone()
+
+    async def run():
+        database = PluginDatabase(plugin_dsn)
+        fields = {"kit_version": "v", "claude_version": None, "mcp_servers": []}
+        try:
+            assert await database.install_failed(INSTANCE, "kit", "permission")
+            assert status() == (False, None, "permission")
+            await database.report_install(INSTANCE, "kit", mode="managed", **fields)
+            assert status() == (False, None, None)
+            challenge = await database.install_receipt(INSTANCE, "kit", "v", None, None)
+            policy = "a" * 64
+            msg = f"mint-device-v1:{challenge}:kit:v:{policy}".encode()
+            receipt = Receipt(
+                policy=policy,
+                device=hashlib.sha256(key).hexdigest(),
+                signature=hmac.digest(key, msg, "sha256").hex(),
+            )
+            fresh = await database.install_receipt(INSTANCE, "kit", "v", receipt, policy)
+            assert fresh != challenge and status() == (True, True, None)
+            await database.report_install(INSTANCE, "kit", mode="removed", **fields)
+            assert status() == (False, None, None)
+            await database.report_install(INSTANCE, "kit", mode="managed", **fields)
+            await database.install_receipt(INSTANCE, "kit", "v", receipt, policy)
+            assert status()[0] is False
+        finally:
+            await database.close()
+
+    asyncio.run(run())

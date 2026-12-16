@@ -4,7 +4,7 @@
 <h1>내 단말</h1>
 {% if rows %}
 <div class="cards">
-  {{ m.kpi('설치 상태', L.status(L.INSTALL, rows[0].state).text, level='wait' if rows[0].state == 'pending') }}
+  {{ m.kpi('설치 상태', L.status(L.INSTALL, rows[0].display_state or rows[0].state).text, level='wait' if rows[0].state == 'pending') }}
   {{ m.kpi('마지막 보고', (rows[0].reported_at | when) if rows[0].reported_at else '—') }}
 </div>
 {% if rows[0].update_error and rows[0].state != 'revoked' %}<p class="badge error">자동 갱신 실패 · {{ L.UPDATE_ERROR.get(rows[0].update_error, '알 수 없는 사유') }}</p>{% endif %}
@@ -31,7 +31,9 @@
 {% for r in rows %}<tr>
 <td>{{ r.host or '—' }}{% if r.os %}<br><span class="muted">{{ r.os }}</span>{% endif %}</td>
 <td>{{ r.team_id | blank }}</td>
-<td>{{ m.badge(L.INSTALL, r.state) }}</td>
+<td>{{ m.badge(L.INSTALL, r.display_state or r.state) }}
+{% if r.state == 'managed' %}<br>{{ '정책 일치' if r.policy_match is sameas true else '정책 불일치' if r.policy_match is sameas false else '정책 확인 전' }}{% endif %}
+{% if r.install_failure and r.state != 'revoked' %}<br><span class="badge error">{{ L.pick(L.INSTALL_FAILURE, r.install_failure) }}</span>{% endif %}</td>
 <td>{{ r.claude_version | blank }}</td>
 <td>{{ ((['게이트웨이'] if r.gateway else []) + (r.mcp_servers or [])) | join }}</td>
 <td class="nowrap">{{ r.issued_at | when }}</td>

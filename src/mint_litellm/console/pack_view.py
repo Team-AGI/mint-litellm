@@ -68,6 +68,8 @@ def view(row: dict | None, intake_status: str) -> dict:
     return {
         "stages": stages(intake_status, has_pack),
         "ready": has_pack,
+        "source_url": spec.get("source_url") or spec.get("git"),
+        "resolving": spec.get("index") == "repository",
         "name": package.get("name"),
         "version": package.get("version"),
         "sha": row.get("pack_sha256"),

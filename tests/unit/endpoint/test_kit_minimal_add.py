@@ -117,6 +117,7 @@ def test_the_reporter_fetches_an_approved_pack_by_itself_and_records_a_failure(
 ):
     kit = make_kit(folder, tmp_path, managed=True)
     env = type(kit).auto_fetch.__globals__
+    monkeypatch.setitem(env, "WINDOWS", kit.windows)  # 묶음의 시험 환경과 맞춘다.
     mod = types.SimpleNamespace(**env)
     state = kit.install()
     kit.config.update(decide_url="https://gw.example.com", key="k")
@@ -194,7 +195,7 @@ def test_a_repository_address_becomes_a_commit_pinned_local_request(tmp_path, mo
     assert isinstance(IntakeRequest.model_validate({**body, "request_id": RID}).root, IntakeBody)
 
 
-def test_a_repository_without_a_script_is_refused_in_words(tmp_path, monkeypatch):
+def test_a_repository_without_a_script_is_submitted_for_automatic_resolution(tmp_path, monkeypatch):
     def fetch(url):
         if url.endswith("pyproject.toml") or url.endswith("package.json"):
             raise kit_module.urllib.error.HTTPError(url, 404, "nf", {}, None)
@@ -202,8 +203,33 @@ def test_a_repository_without_a_script_is_refused_in_words(tmp_path, monkeypatch
 
     real = kit_module.repo_command
     monkeypatch.setattr(kit_module, "repo_command", lambda url: real(url, fetch))
-    code, sent, lines = add(tmp_path, name="https://github.com/o/r", command=[])
-    assert code == 2 and sent == [] and "실행 명령을 찾지 못했습니다" in lines[-1]
+    code, sent, lines = add(tmp_path, name="https://github.com/o/r", command=[], request_id=RID)
+    assert code == 0 and len(sent) == 1
+    assert sent[0]["spec"] == {"index": "repository", "source_url": "https://github.com/o/r"}
+    assert any("접수 후 자동 확인" in line for line in lines)
+    assert isinstance(IntakeRequest.model_validate(sent[0]).root, IntakeBody)
+
+
+def test_repository_paths_have_the_same_distinct_identifiers_on_pc_and_web(tmp_path):
+    from mint_litellm.control.services.staff_intakes import server_name
+
+    names = set()
+    for path in ("a/tool", "b/tool", "a_tool"):
+        url = "https://github.com/o/r/tree/stable/" + path
+        code, sent, _ = add(tmp_path, name=url, command=[], request_id=RID)
+        assert code == 0 and len(sent) == 1
+        assert sent[0]["server_id"] == server_name(url)
+        assert IntakeRequest.model_validate(sent[0]).root.spec.source_url == url
+        names.add(sent[0]["server_id"])
+    assert len(names) == 3
+
+
+def test_the_endpoint_rejects_a_directory_traversal_or_an_unpinned_exec_spec():
+    spec = {"index": "repository", "source_url": "https://github.com/o/r/tree/main/folder"}
+    body = {"request_id": RID, "server_id": "mcp", "purpose": "검사", "data_grade": "internal"}
+    for invalid in ({"source_url": spec["source_url"] + "/.."}, {"command": "run"}):
+        with pytest.raises(ValueError):
+            IntakeRequest.model_validate({**body, "spec": spec | invalid})
 
 
 def test_a_pinned_git_command_is_accepted_and_an_unpinned_one_is_not(tmp_path):

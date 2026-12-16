@@ -25,11 +25,13 @@ def test_a_managed_install_writes_a_fail_closed_cursor_hook_and_grok_files(tmp_p
     assert hooks["version"] == 1 and hook["failClosed"] is True and "cursor-pre" in hook["command"]
     mcp = json.loads((home / ".cursor/mcp.json").read_text())["mcpServers"]
     assert set(mcp) == {"srv-1", "srv-2", "litellm_gateway"}
-    assert mcp["litellm_gateway"]["headers"] == {"Authorization": f"Bearer {KEY}"}
+    assert mcp["litellm_gateway"] == kit.gateway()["entry"]
+    assert "relay" in mcp["litellm_gateway"]["args"] and KEY not in str(mcp)
     grok = json.loads((home / ".grok/hooks/mint.json").read_text())
     assert "grok-pre" in grok["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     managed = tomllib.loads((root / "etc/grok/managed_config.toml").read_text(encoding="utf-8"))
-    assert managed["mcp_servers"]["litellm_gateway"]["url"] == "https://mint.test/mcp"
+    assert managed["mcp_servers"]["litellm_gateway"]["args"] == mcp["litellm_gateway"]["args"]
+    assert KEY not in str(managed)
     assert state["mcp_servers"] == ["srv-1", "srv-2"]
     assert kit.harness_problems(state) == []
     (root / "etc/cursor/hooks.json").write_text("{}")
@@ -123,3 +125,95 @@ def test_grok_non_mcp_tools_pass_and_mcp_names_are_judged(tmp_path):
             agent.adapt_event("grok-pre", {"toolName": "mcp__s__t", "toolInput": {"q": 1}}),
             **kwargs,
         )
+
+
+@pytest.mark.parametrize("managed,windows", [(True, False), (False, False), (True, True)])
+def test_installed_clients_follow_approvals_and_preserve_same_named_personal_entries(
+    tmp_path, reports, managed, windows
+):
+    from test_kit_refresh import NEW as contract
+    from test_kit_refresh import item
+
+    home = tmp_path / "home"
+    cursor = home / ".cursor/mcp.json"
+    cursor.parent.mkdir(parents=True)
+    personal = {"command": "mine", "args": ["hello"]}
+    cursor.write_text(json.dumps({"mcpServers": {"personal": personal}}))
+    grok = home / ".grok/config.toml"
+    grok.parent.mkdir()
+    grok.write_text('[mcp_servers.personal]\ncommand = "mine"\n')
+    kit = make_kit(folder(tmp_path), tmp_path, managed=managed, windows=windows)
+    state = kit.install()
+    target = kit.grok_managed_dir / "managed_config.toml" if managed and not windows else grok
+
+    def entries():
+        return (
+            json.loads(cursor.read_text())["mcpServers"],
+            tomllib.loads(target.read_text(encoding="utf-8"))["mcp_servers"],
+        )
+
+    kit.system_mode = windows
+    assert kit.refresh(state, [item("approved", contract)]) == ["approved"]
+    if windows:
+        assert all("approved" not in config for config in entries())
+        kit.system_mode = False
+        kit.sync_profile(state)
+    for config in entries():
+        assert config["approved"]["args"][-2:] == ["--server", "approved"]
+    before = cursor.read_bytes(), target.read_bytes()
+    kit.sync_profile(state)
+    assert (cursor.read_bytes(), target.read_bytes()) == before
+
+    kit.system_mode = windows
+    kit.remediate(state, ["approved"])
+    kit.drop_contracts(state, ["approved"])
+    if windows:
+        kit.system_mode = False
+        kit.sync_profile(state)
+    for config in entries():
+        assert "approved" not in config
+        assert {"srv-1", "srv-2", "litellm_gateway"} <= config.keys()
+    kit.refresh(state, [item("personal", contract)])
+    assert entries()[0]["personal"] == personal
+    assert tomllib.loads(grok.read_text())["mcp_servers"]["personal"]["command"] == "mine"
+    kit.uninstall()
+    assert json.loads(cursor.read_text()) == {"mcpServers": {"personal": personal}}
+
+
+def test_signed_upgrade_migrates_previous_gateway_without_changing_the_private_key(
+    tmp_path, reports
+):
+    kit = make_kit(folder(tmp_path), tmp_path, managed=True)
+    state = kit.install()
+    path = kit.home / ".cursor/mcp.json"
+    content = json.loads(path.read_text())
+    content["mcpServers"]["litellm_gateway"] = {
+        "url": kit.config["gateway"]["url"],
+        "headers": {"Authorization": "Bearer " + KEY},
+    }
+    path.write_text(json.dumps(content))
+    kit.config.pop("gateway_relay")
+    secret = (kit.home / kit_module.KEY_REL).with_name(kit_module.GATEWAY_SECRET)
+    secret.unlink()
+    kit.migrate_gateway(state)
+    kit.sync_profile(state)
+    assert KEY not in path.read_text() and "relay" in path.read_text()
+    assert secret.read_bytes().endswith(KEY.encode())
+
+
+def test_private_backups_have_bounded_unique_names_and_keep_the_original(tmp_path, reports):
+    from pathlib import Path
+
+    kit = make_kit(folder(tmp_path), tmp_path, managed=False)
+    state = {"files": {}, "backups": {}}
+    for prefix in ("C", "D"):
+        logical = prefix + ":\\" + "user\\" * 50 + "hooks.json"
+        path = tmp_path / prefix
+        path.write_bytes(prefix.encode())
+        kit.write_tracked(state, path, logical, b"first", 0o600)
+        path.write_bytes(b"edited")
+        kit.write_tracked(state, path, logical, b"second", 0o600)
+        backup = Path(state["backups"][logical])
+        assert backup.parent == kit.programs / "backup" and len(backup.name) == 64
+        assert backup.read_bytes() == prefix.encode()
+    assert len(set(state["backups"].values())) == 2

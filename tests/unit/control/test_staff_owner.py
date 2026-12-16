@@ -48,6 +48,8 @@ INSERTABLE = {
                         "note"},
 }
 UPDATABLE = {
+    "org_invitations": {"signup_id"},
+    "signup_requests": {"decided_at", "decided_by", "org_id"},
     "console_sessions": {"last_seen_at", "idle_expiry", "revoked_at"},
     "self_confirmations": {"status", "confirmed_by_user_id", "confirmed_by_key_token",
                            "confirmed_at"},
@@ -276,7 +278,7 @@ def test_the_staff_login_can_execute_only_the_public_staff_functions(world):
                 "staff_list_events", "staff_submit_intake", "staff_withdraw_intake",
                 "staff_submit_local_intake",
                 "staff_signup_submit", "staff_signup_status", "staff_signup_request",
-                "staff_stop_using", "staff_resume_using",
+                "staff_claim_invitation", "staff_stop_using", "staff_resume_using",
                 "staff_open_access_request", "staff_cancel_access_request"}
     with psycopg.connect(world[0]) as conn:
         rows = conn.execute(

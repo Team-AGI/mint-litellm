@@ -420,3 +420,73 @@ def test_a_device_reply_with_its_decision_version_lands_on_that_version(conn, wo
         "SELECT stage, decision_version FROM mint.delivery_receipts"
         " WHERE stage <> 'approved' ORDER BY stage").fetchall() == [
         ("discovered", 5), ("started", 3)]
+
+
+def test_tool_limits_cannot_reopen_an_empty_grant_or_close_future_intake_tools():
+    row = {"server_id": "s", "tools": ["a", "b"], "open_tools": False,
+           "blocked_tools": ["a"]}
+    assert kit_key_sync.fold_permission([row]) == (["s"], {"s": ["b"]})
+    assert kit_key_sync.fold_permission([{**row, "tools": ["a"]}]) == ([], {})
+    assert kit_key_sync.fold_permission([{**row, "open_tools": True}]) == (["s"], {})
+
+
+def test_gateway_key_removes_a_user_block_and_reinstates_it_on_lift(conn, ctx, world):
+    from mint_litellm.control.services import denials
+
+    relation, _, token = world
+    approve(conn, relation, "user", "u1", ("a", "b"))
+    key = denials.deny(ctx, scope_type="user", scope_id="u1", server_id="ctl-everything",
+                       tools=["a"], org_id=None, reason="관리자 차단")
+    assert kit_key_sync.desired_permission(conn, INSTANCE, "u1", "t1", token)[1] == {
+        "ctl-everything": ["b"]}
+    denials.lift(ctx, key)
+    assert kit_key_sync.desired_permission(conn, INSTANCE, "u1", "t1", token)[1] == {
+        "ctl-everything": ["a", "b"]}
+
+
+def test_org_move_and_suspension_refresh_an_existing_gateway_key(conn, ctx, world):
+    from mint_litellm.control.services import denials
+    from mint_litellm.types.identity import SubjectType
+
+    relation, _, token = world
+    client = Client()
+    orgs.add(ctx, "beta", "두 번째 조직")
+    orgs.bind(ctx, "acme", SubjectType.TEAM, "t1")
+    orgs.bind(ctx, "acme", SubjectType.USER, "u1")
+    approve(conn, relation, "org", "acme", ("*",))
+    approve(conn, relation, "user", "u1")
+    assert kit_key_sync.sync_kit_keys(conn, INSTANCE, client) == 1
+    assert client.written[-1] == (token, ["ctl-everything"], {})
+    binding = conn.execute(
+        "SELECT id FROM mint.org_bindings WHERE subject_id='u1'"
+    ).fetchone()[0]
+    orgs.move(ctx, "beta", SubjectType.USER, "u1", str(binding))
+    assert conn.execute("SELECT 1 FROM mint.jobs WHERE kind='kit_key_sync'").fetchone()
+    assert kit_key_sync.sync_kit_keys(conn, INSTANCE, client) == 1
+    assert client.written[-1] == (token, [], {})
+    assert kit_key_sync.desired_permission(conn, INSTANCE, "u2", "t1", "other")[0]
+    pause = denials.deny(ctx, scope_type="org", scope_id="acme", server_id="ctl-everything",
+                         tools=None, org_id=None, reason="점검")
+    orgs.unbind(ctx, SubjectType.USER, "u1")
+    assert kit_key_sync.sync_kit_keys(conn, INSTANCE, client) == 0
+    assert kit_key_sync.desired_permission(conn, INSTANCE, "u2", "t1", "other") == ([], {})
+    denials.lift(ctx, pause)
+    assert kit_key_sync.sync_kit_keys(conn, INSTANCE, client) == 1
+    assert client.written[-1] == (token, ["ctl-everything"], {})
+    active = conn.execute("SELECT count(*) FROM mint.approvals WHERE status='active'")
+    assert active.fetchone() == (2,)
+
+
+def test_failed_key_readback_is_not_counted_as_applied(conn, world):
+    class DroppedWrite(Client):
+        def update_key_permission(self, token, servers, tools):
+            pass
+
+    relation, _, _ = world
+    approve(conn, relation, "user", "u1")
+    assert kit_key_sync.sync_kit_keys(conn, INSTANCE, DroppedWrite()) == 0
+    assert conn.execute("SELECT 1 FROM mint.alerts WHERE kind='sync_divergence'").fetchone()
+    assert kit_key_sync.sync_kit_keys(conn, INSTANCE, Client()) == 1
+    assert not conn.execute(
+        "SELECT 1 FROM mint.alerts WHERE kind='sync_divergence' AND status <> 'resolved'"
+    ).fetchone()

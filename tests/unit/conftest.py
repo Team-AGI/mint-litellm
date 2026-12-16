@@ -34,13 +34,13 @@ def migrated_database() -> Iterator[str]:
             for migration in sorted(MIGRATIONS.glob("*.sql")):
                 if migration.name.startswith(
                     ("004_", "054_", "056_", "057_", "058_", "059_", "060_", "062_", "065_", "082_",
-                     "110_", "111_", "115_")
+                     "110_", "111_", "115_", "118_")
                 ):
                     # 직원·단말 신청 함수와 그 함수에 기대는 변경은 해당 시험이 직접 적용한다.
                     continue
                 text = migration.read_text(encoding="utf-8")
-                if migration.name.startswith("113_"):
-                    text = text.split("DO $$", 1)[0]  # 선적용 열만(함수 교체는 058에 기댄다)
+                if migration.name.startswith(("113_", "122_")):
+                    text = text.split("DO $$", 1)[0]  # 058에서 만든 단말 함수 교체는 제외한다
                 conn.execute(text)
         yield url
     finally:

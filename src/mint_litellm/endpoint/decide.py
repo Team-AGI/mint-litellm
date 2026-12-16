@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -36,7 +36,7 @@ from pydantic import (
 )
 
 from mint_litellm.compat.litellm_1_106 import HookData
-from mint_litellm.endpoint import apps, intake_text, kit_sign
+from mint_litellm.endpoint import apps, evidence, intake_text, kit_sign
 from mint_litellm.endpoint.routes import (
     ACCESS_REQUEST_CANCEL_PATH,
     ACCESS_REQUESTS_PATH,
@@ -49,6 +49,7 @@ from mint_litellm.endpoint.routes import (
     ME_PATH,
     OUTCOMES_PATH,
     PACKS_PATH,
+    RELAY_PATH,
     REPORT_PATH,
     RESULT_PATH,
 )
@@ -317,6 +318,23 @@ class IntakeSpec(BaseModel):
         return self
 
 
+class RepositorySpec(BaseModel):
+    """PC에서 실행 정보를 확정하지 못한 저장소. 서버에서 판본과 실행 명령을 찾는다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    index: Literal["repository"]
+    source_url: str = Field(min_length=1, max_length=2048)
+
+    @field_validator("source_url")
+    @classmethod
+    def _repository(cls, value: str) -> str:
+        from mint_litellm.types.repository import Repository
+
+        Repository.parse(value)
+        return value
+
+
 class FileAccessItem(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -331,7 +349,7 @@ class IntakeBody(BaseModel):
 
     request_id: UUID
     server_id: str = Field(pattern=_NAME)
-    spec: IntakeSpec
+    spec: IntakeSpec | RepositorySpec
     file_access: list[FileAccessItem] = Field(default_factory=list, max_length=64)
     network: Literal["none", "hosts"] | None = None  # 지정하지 않으면 자동(막지 않음)
     allowed_hosts: list[Annotated[str, Field(min_length=1, max_length=253)]] = Field(
@@ -443,7 +461,9 @@ class ReportBody(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kit_version: str = Field(min_length=1, max_length=128)
-    action: Literal["installed", "removed"]
+    action: Literal["installed", "removed", "failed"]
+    receipt: evidence.Receipt | None = None
+    install_failure: evidence.InstallFailure | None = None
     mode: Literal["managed", "user", "none"]
     claude_version: str | None = Field(default=None, max_length=64)
     mcp_servers: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
@@ -487,6 +507,8 @@ class ReportBody(BaseModel):
 
     @model_validator(mode="after")
     def _mode_matches_action(self) -> ReportBody:
+        if self.action == "failed" and self.install_failure is None:
+            raise ValueError("missing failure category")
         if (self.action == "installed") == (self.mode == "none"):
             raise ValueError("mode does not match the action")
         return self
@@ -731,6 +753,12 @@ def make_router(
         body = await _body(request, ReportBody)
         who = principal_factory(auth, instance_id=runtime.config.instance_id)
         try:
+            if body.action == "failed":
+                if who.key_id is None or not await runtime.database.install_failed(
+                    runtime.config.instance_id, who.key_id, body.install_failure
+                ):
+                    raise HTTPException(status_code=404, detail="no such kit key")
+                return {"recorded": True}
             # 설치 묶음에 발급한 키(해제되지 않은 것)의 보고만 받는다.
             outcome = "unknown" if who.key_id is None else await runtime.database.report_install(
                 runtime.config.instance_id,
@@ -753,7 +781,10 @@ def make_router(
                 scan_errors=body.scan_errors,
                 offline_calls=_dump(body.offline_calls, json_mode=True),
                 paused_ack=body.paused_ack,
+                **({"install_failure": body.install_failure} if body.install_failure else {}),
             )
+        except HTTPException:
+            raise
         except Exception as exc:
             log.exception("install report could not be stored")
             raise HTTPException(status_code=503, detail="install store is not ready") from exc
@@ -853,6 +884,21 @@ def make_router(
                 )
             except Exception:
                 log.exception("revoke list could not be built")
+        if body.mode == "managed" and "receipt" in (body.capabilities or ()):
+            try:
+                policy = answer.get("offline_policy")
+                expected = (
+                    evidence.policy_hash(desired, policy)
+                    if desired is not None and policy is not None
+                    else None
+                )
+                challenge = await runtime.database.install_receipt(
+                    runtime.config.instance_id, who.key_id, body.kit_version, body.receipt, expected
+                )
+                if challenge:
+                    answer["device_challenge"] = challenge
+            except Exception:
+                log.warning("endpoint policy receipt could not be verified")
         return answer
 
     @router.post(OUTCOMES_PATH)
@@ -870,6 +916,25 @@ def make_router(
         except Exception as exc:
             raise HTTPException(status_code=503, detail="approval store is not ready") from exc
         return {"cursor": cursor, "items": items}
+
+    @router.post(RELAY_PATH)
+    async def relay_credential(request: Request, auth: Any = Depends(auth_dependency)):
+        """설치 키가 교체된 경우에도 해당 설치의 전용 자격만 돌려준다."""
+        runtime = ready()
+        who = _install_principal(principal_factory, auth, runtime)
+        scheme, _, raw = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not raw:
+            raise HTTPException(status_code=401, detail="missing kit key")
+        try:
+            key = await runtime.database.relay_credential(
+                runtime.config.instance_id, who.key_id, who.principal_id, raw
+            )
+        except Exception:
+            log.warning("relay credential unavailable")
+            raise HTTPException(status_code=503, detail="endpoint store is not ready") from None
+        if not key:
+            raise HTTPException(status_code=403, detail="no active relay credential")
+        return JSONResponse({"key": key}, headers={"Cache-Control": "no-store"})
 
     @router.get(ME_PATH)
     async def me(auth: Any = Depends(auth_dependency)) -> dict[str, Any]:

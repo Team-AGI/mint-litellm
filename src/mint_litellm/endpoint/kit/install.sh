@@ -4,7 +4,9 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON="$(command -v python3 || true)"
-[[ -n $PYTHON ]] || { echo "Python 3.9 이상이 필요합니다." >&2; exit 2; }
+[[ -n $PYTHON ]] || { echo "Python 3.9 이상이 필요합니다. 설치 후 다시 실행하십시오." >&2; exit 2; }
+[[ -r "$HERE/kit.json" && -r "$HERE/mint_kit.py" ]] ||
+  { echo "설치 파일을 읽을 수 없습니다. 압축 해제와 폴더 권한을 확인하십시오." >&2; exit 2; }
 "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 9))' ||
   { echo "Python 3.9 이상이 필요합니다." >&2; exit 2; }
 

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from mint_litellm.control import alerts, intake_checks
+from mint_litellm.control import alerts, intake_checks, org_access
 from mint_litellm.control import servers as server_domain
 from mint_litellm.control.approvals import _derive_org, build_conditions, check_scope_and_permission
 from mint_litellm.control.context import Context, Operator
@@ -22,7 +22,7 @@ from mint_litellm.control.errors import (
     stale_evidence,
 )
 from mint_litellm.control.operators import separation_enforced
-from mint_litellm.control.services import evidence
+from mint_litellm.control.services import denials, evidence
 from mint_litellm.control.services.base import (
     Prefetched,
     enqueue_job,
@@ -892,6 +892,14 @@ def _supersede_candidates(ctx: Context, server_id: str) -> None:
 
 def _decided(ctx: Context, row: dict, decision: str, reason: str, extra: dict,
              explicit_network: bool = False) -> dict:
+    forced = row["status"] == "checking" or (
+        row["status"] == "received" and decision != "rejected"
+    )
+    if forced:
+        from mint_litellm.control.services.root_controls import require_root
+
+        require_root(ctx)
+        ctx.conn.execute("SET LOCAL mint.root_force = 'on'")
     updated = fetchone(
         ctx.conn,
         "UPDATE mint.intakes SET status = 'decided', decision = %s, decided_by = %s,"
@@ -899,6 +907,8 @@ def _decided(ctx: Context, row: dict, decision: str, reason: str, extra: dict,
         " network_legacy = network_legacy AND NOT %s WHERE id = %s RETURNING *",
         (decision, ctx.operator.name, reason, explicit_network, row["id"]),
     )
+    if forced:
+        ctx.conn.execute("SET LOCAL mint.root_force = 'off'")
     if decision in ("approved", "exception"):
         ctx.conn.execute(
             "INSERT INTO mint.delivery_receipts (instance_id, intake_id, decision_version, stage)"
@@ -926,6 +936,8 @@ def conclude(ctx: Context, intake_id: str, *, needs_registry_credentials: bool) 
         if row["status"] == "decided" and row["decision"] in ("rejected", "withdrawn"):
             # 검사 중 철회·강제 반려: 남은 검사는 결정을 보고 멈추고, 그 사이 만든 후보는 거둔다
             _supersede_candidates(ctx, row["server_id"])
+            return "decided"
+        if row["status"] == "decided":  # 검사 도중 root가 이미 승인한 신청
             return "decided"
         if row["status"] != "checking":
             raise conflict(f"checking이 아닌 신청({row['status']})은 판정할 수 없습니다.")
@@ -1042,6 +1054,7 @@ def decide(
     narrow_network: str | None = None,
     narrow_file_access: list[str] | None = None,
     early: bool = False,
+    blocked_tools: list[str] | None = None,
 ) -> dict:
     """``approve``(통과), ``except``(판별 불가, 사유 필수·2인·유효 기간 90일 이내), ``reject``.
 
@@ -1058,9 +1071,11 @@ def decide(
         raise ControlError("네트워크는 none으로만 좁힐 수 있습니다.")
     if decision in ("except", "reject") and reason is None:
         raise ControlError("사유가 필요합니다(--reason).")
+    from mint_litellm.control.services import root_controls
+
     with transact(ctx):
-        if early:  # Root 강제 조치: 검사 전·검사 중 결정을 막는 DB 불변식을 이 트랜잭션에서만 연다
-            ctx.conn.execute("SET LOCAL mint.root_force = 'on'")
+        if early:
+            root_controls.require_root(ctx)
         row = get(ctx, intake_id, lock=True)
         if expected_version is not None and row["state_version"] != expected_version:
             raise conflict(f"신청의 상태 버전이 요청({expected_version})과 다릅니다"
@@ -1069,16 +1084,21 @@ def decide(
                 decision != "reject") and row["decision"] != "withdrawn":
             return row  # 같은 결정의 재전송·동시 클릭은 이미 내려진 결정을 그대로 돌려준다
         waiting = ("passed", "indeterminate", "failed")  # 검사 결과와 무관하게 관리자가 결정한다
-        required = {"approve": waiting, "except": waiting, "reject": waiting}[decision]
-        if early and decision in ("reject", "except"):
-            required = (*waiting, "received", "checking")
-        if row["status"] not in required:
+        root = root_controls.is_root(ctx)
+        in_progress = row["status"] in ("received", "checking")
+        if in_progress and root and (early or decision in ("approve", "reject")):
+            if decision != "reject" and not is_complete(row):
+                row = root_controls.complete_submission(ctx, row)
+        elif row["status"] not in waiting:
             raise conflict(f"{row['status']} 상태의 신청은 {decision}할 수 없습니다.")
         second_info = _require_separation(ctx, row, second, decision == "except")
         checks = latest_checks(ctx.conn, ctx.instance_id, row["id"])
         if decision == "reject":
+            if in_progress and not early:
+                return _root_reject(ctx, row, reason)
             return _reject(ctx, row, reason)
-        if decision != "reject" and any(c["reason_code"] == "ALL_KEYS_NOT_CLOSED" for c in checks):
+        keys_open = any(c["reason_code"] == "ALL_KEYS_NOT_CLOSED" for c in checks)
+        if keys_open and not root:
             raise conflict(
                 "승인한 제출 서버의 allow_all_keys를 끄지 못해 진행할 수 없습니다. "
                 "LiteLLM에서 서버를 정리하거나 재검사하십시오."
@@ -1091,7 +1111,24 @@ def decide(
                 raise ControlError(
                     f"예외 승인의 유효 기간은 {EXCEPTION_MAX_DAYS}일을 넘을 수 없습니다."
                 )
-        return _approve(
+        provider = intake_checks.provider_limit_enabled() and any(
+            c["reason_code"] == "PROVIDER_NOT_ALLOWED" for c in checks
+        )
+        if root and not early and (in_progress or provider or keys_open):
+            reason = reason or ("검사를 마치기 전에 승인했습니다." if in_progress
+                                else default_reason(row))
+            root_controls.record(
+                ctx, "intake_except", row["server_id"], reason,
+                impact={"status": row["status"], "provider": provider, "keys_open": keys_open},
+                refs={"intake_id": str(row["id"])},
+            )
+        if in_progress:
+            _server_to(ctx, row["server_id"], "validating", ("pending", "rejected"))
+            _server_to(ctx, row["server_id"], "awaiting_approval", ("validating",))
+        blocked = denials.selected_tools(blocked_tools)
+        if blocked and row.get("revision_of"):
+            raise ControlError("판 갱신에서는 기존 도구 차단을 유지합니다.")
+        result = _approve(
             ctx,
             row,
             decision,
@@ -1102,11 +1139,24 @@ def decide(
             team_id,
             second_info,
             checks,
-            litellm,
+            None if root else litellm,
             allowed_hosts,
             narrow_network,
             narrow_file_access,
+            blocked,
         )
+        if blocked and not result.get("approval_pending"):
+            denials.block_at_approval(ctx, row, blocked)
+        return result
+
+
+def _root_reject(ctx: Context, row: dict, reason: str) -> dict:
+    from mint_litellm.control.services import root_controls
+
+    root_controls.require_root(ctx)
+    root_controls.record(ctx, "intake_reject", row["server_id"], reason,
+                         refs={"intake_id": str(row["id"])})
+    return _reject(ctx, row, reason)
 
 
 def _reject(ctx: Context, row: dict, reason: str) -> dict:
@@ -1132,24 +1182,34 @@ def _approve(
     allowed_hosts: list[str] | None = None,
     narrow_network: str | None = None,
     narrow_file_access: list[str] | None = None,
+    blocked_tools: list[str] | None = None,
 ) -> dict:
     server_id = row["server_id"]
     scope_type = scope_type or "user"
-    scope_id = scope_id or row["owner_user_id"] or row["requested_by"]
-    if scope_type not in ("key", "user", "team"):
-        raise ControlError("승인 범위는 key, user, team 중 하나여야 합니다.")
+    if scope_type not in ("key", "user", "team", "org", "all"):
+        raise ControlError("승인 범위를 확인하십시오.")
+    if scope_type in ("org", "all"):
+        row = org_access.target(ctx, row, scope_type, scope_id)
+        scope_id = row["org_id"]
+        team_id = None
+    else:
+        scope_id = scope_id or row["owner_user_id"] or row["requested_by"]
     if row["source"] == "endpoint":
         if not _pack_ready(ctx, server_id):
             return _defer_approval(ctx, row, decision, reason, valid_until, scope_type, scope_id,
-                                   team_id, narrow_network, narrow_file_access)
+                                   team_id, narrow_network, narrow_file_access, blocked_tools)
         if row.get("revision_of"):  # 판 갱신: 사용 범위는 그대로, 실행·도구 계약만 새 판으로
             from mint_litellm.control.services import revisions
 
             return revisions.adopt(ctx, row, decision, reason, second_info, narrow_network,
                                    narrow_file_access)
+        if scope_type == "all":
+            scope_type = "org"
         return _approve_local(ctx, row, decision, reason, valid_until, scope_type, scope_id,
                               team_id, second_info, checks, litellm, narrow_network,
                               narrow_file_access)
+    if scope_type == "all":
+        scope_type = "org"
     if narrow_network is not None or narrow_file_access is not None:
         raise ControlError("실행 권한 좁히기는 단말 신청에만 쓸 수 있습니다.")
     tools = fetchall(
@@ -1231,7 +1291,7 @@ def _approve(
                   "purpose": row["purpose"], "server_id": server_id})
     else:
         relation_id = relation["id"]
-    if litellm is not None:  # 연결 승인(approve)과 같은 범위·LiteLLM 권한 확인
+    if litellm is not None and scope_type != "org":
         check_scope_and_permission(
             ctx, litellm(),
             {"server_id": server_id, "team_id": team_id, "org_id": row["org_id"]},
@@ -1249,6 +1309,8 @@ def _approve(
         "intake_id": str(row["id"]),
         "allowlist_ids": allowlist_ids,
     }
+    if row.get("all_orgs"):
+        basis["all_orgs"] = True
     if second_info:
         basis["second_approver"] = second_info["name"]
     if lacking:
@@ -1269,6 +1331,8 @@ def _approve(
     if scope_type in ("key", "team"):
         enqueue_job(ctx, "sync_target", f"{scope_type}:{scope_id}")
     enqueue_job(ctx, "kit_key_sync", "all")
+    if row.get("all_orgs"):
+        org_access.expand(ctx, str(approval_id))
     return {**updated, "approval_id": str(approval_id), "relation_id": str(relation_id)}
 
 
@@ -1281,12 +1345,14 @@ def _pack_ready(ctx: Context, server_id: str) -> bool:
 def _defer_approval(
     ctx: Context, row: dict, decision: str, reason: str | None, valid_until: datetime | None,
     scope_type: str, scope_id: str, team_id: str | None, narrow_network: str | None,
-    narrow_file_access: list[str] | None,
+    narrow_file_access: list[str] | None, blocked_tools: list[str] | None = None,
 ) -> dict:
     """묶음이 아직 없어도 승인은 받는다. 기록해 두고 묶음 만들기를 이어 가면 끝에서 적용한다."""
     plan = {"decision": decision, "reason": reason, "scope_type": scope_type,
             "scope_id": scope_id, "team_id": team_id, "narrow_network": narrow_network,
-            "narrow_file_access": narrow_file_access,
+            "narrow_file_access": narrow_file_access, "blocked_tools": blocked_tools,
+            "approver": ctx.operator.name, "approver_id": ctx.operator.user_id,
+            "approver_role": ctx.operator.role,
             "valid_until": valid_until.isoformat() if valid_until else None}
     updated = fetchone(
         ctx.conn, "UPDATE mint.intakes SET approve_when_ready = %s::jsonb WHERE id = %s"
@@ -1311,9 +1377,18 @@ def apply_deferred_approval(
     until = plan["valid_until"]
     try:
         with transact(ctx):
-            ctx.conn.execute(
-                "UPDATE mint.intakes SET approve_when_ready = NULL WHERE id = %s", (row["id"],))
+            applied = fetchone(
+                ctx.conn, "UPDATE mint.intakes SET approve_when_ready = NULL WHERE id = %s"
+                " AND approve_when_ready = %s::jsonb"
+                " AND status IN ('passed','indeterminate','failed')"
+                " RETURNING id", (row["id"], json.dumps(plan)))
+            if not applied:
+                return None
+            if plan.get("approver"):
+                ctx = Context(ctx.conn, ctx.instance_id, Operator(
+                    plan["approver"], plan["approver_role"], plan["approver_id"]), ctx.emitted)
             decide(ctx, intake_id, plan["decision"], reason=plan["reason"],
+                   blocked_tools=plan.get("blocked_tools"),
                    valid_until=datetime.fromisoformat(until) if until else None,
                    scope_type=plan["scope_type"], scope_id=plan["scope_id"],
                    team_id=plan["team_id"], litellm=litellm,
@@ -1322,7 +1397,8 @@ def apply_deferred_approval(
     except ControlError as error:
         with transact(ctx):
             ctx.conn.execute(
-                "UPDATE mint.intakes SET approve_when_ready = NULL WHERE id = %s", (row["id"],))
+                "UPDATE mint.intakes SET approve_when_ready = NULL WHERE id = %s"
+                " AND approve_when_ready = %s::jsonb", (row["id"], json.dumps(plan)))
         return f"failed:{error}"
     return "applied"
 
@@ -1437,7 +1513,7 @@ def _approve_local(
                   "purpose": row["purpose"], "server_id": server_id})
     else:
         relation_id = relation["id"]
-    if litellm is not None:
+    if litellm is not None and scope_type != "org":
         check_scope_and_permission(
             ctx, litellm(),
             {"server_id": server_id, "team_id": team_id, "org_id": row["org_id"]},
@@ -1448,6 +1524,8 @@ def _approve_local(
         require_consent=None)
     basis = {"text": reason or default_reason(row), "intake_id": str(row["id"]),
              "allowlist_ids": allowlist_ids}
+    if row.get("all_orgs"):
+        basis["all_orgs"] = True
     if second_info:
         basis["second_approver"] = second_info["name"]
     if lacking:
@@ -1489,4 +1567,6 @@ def _approve_local(
              {"server_id": server_id, "first_approval_id": str(approval_id),
               "basis_allowlist_ids": allowlist_ids})
     enqueue_job(ctx, "kit_key_sync", "all")
+    if row.get("all_orgs"):
+        org_access.expand(ctx, str(approval_id))
     return {**updated, "approval_id": str(approval_id), "relation_id": str(relation_id)}

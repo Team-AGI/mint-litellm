@@ -231,3 +231,24 @@ def test_cancel_runs_takes_back_pending_and_unused_call_approvals_only(world):
         ("person:emp-1", 1), ("server:srv-a", 1)]
     with pytest.raises(ControlError):
         as_root(world, lambda ctx: root.cancel_runs(ctx, "team", "t1", "x"))
+
+
+@pytest.mark.parametrize("checking", [False, True])
+def test_single_root_approval_advances_the_server_and_audits_the_override(world, checking):
+    identifier = world.create(owner_user_id="root-user")
+    if checking:
+        as_root(world, lambda ctx: root.intakes.begin_checking(ctx, identifier))
+    result = as_root(world, lambda ctx: root.intakes.decide(ctx, identifier, "approve"))
+    assert result["decision"] == "approved"
+    assert world.server()["status"] == "awaiting_approval"
+    assert actions(world) == ["intake_except"]
+    assert as_root(world, lambda ctx: root.intakes.conclude(
+        ctx, identifier, needs_registry_credentials=False)) == "decided"
+    assert fetchone(world.conn, "SELECT scope_id FROM mint.approvals")["scope_id"] == "root-user"
+
+
+def test_early_parameter_does_not_confer_root(world):
+    identifier = world.create()
+    with pytest.raises(ControlError):
+        as_admin(world, lambda ctx: root.intakes.decide(ctx, identifier, "approve", early=True))
+    assert world.intake(identifier)["status"] == "received"

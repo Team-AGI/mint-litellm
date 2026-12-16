@@ -15,7 +15,11 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def row(mode, servers=(), alias="mint-kit-a", user="u1"):
-    return {"user_id": user, "key_alias": alias, "install_mode": mode, "mcp_servers": list(servers)}
+    return {
+        "user_id": user, "key_alias": alias, "install_mode": mode, "mcp_servers": list(servers),
+        "verified_at": datetime.now(UTC) if mode == "managed" else None,
+        "policy_match": mode == "managed",
+    }
 
 
 def test_a_terminated_server_left_in_a_report_is_a_stale_entry():
@@ -163,7 +167,7 @@ NOW = datetime(2030, 1, 10, 12, tzinfo=UTC)
 
 
 def timed(mode, reported_hours_ago=1, expires_in_days=60):
-    return {**row(mode), "now": NOW,
+    return {**row(mode), "now": NOW, "verified_at": NOW if mode == "managed" else None,
             "reported_at": None if reported_hours_ago is None
             else NOW - timedelta(hours=reported_hours_ago),
             "expires_at": None if expires_in_days is None
@@ -219,6 +223,7 @@ class Issuer:
 def report(conn, mode, servers_=()):
     conn.execute(
         "UPDATE mint.endpoint_installs SET install_mode = %s, kit_version = 'k',"
+        " verified_at = now(), policy_match = true,"
         " mcp_servers = %s::jsonb, reported_at = now() WHERE revoked_at IS NULL",
         (mode, json.dumps(list(servers_))),
     )
@@ -317,6 +322,7 @@ def test_the_scan_matches_outside_packages_with_registered_server_packages(ctx, 
     ]
     conn.execute(
         "UPDATE mint.endpoint_installs SET install_mode = 'managed', kit_version = 'k',"
+        " verified_at = now(), policy_match = true,"
         " mcp_servers = '[]'::jsonb, reported_at = now(), outside_processes = %s::jsonb"
         " WHERE revoked_at IS NULL",
         (json.dumps(outside),),
@@ -446,3 +452,19 @@ def test_a_hosts_server_with_a_firewall_rule_is_not_reported_as_unfiltered():
         contracts={"s": {"network": "hosts"}},
     )  # fmt: skip
     assert "endpoint_egress_unfiltered:mint-kit-a:s" in wanted
+
+
+
+def test_self_report_and_mismatched_policy_remain_unverified():
+    unconfirmed = row("managed") | {"verified_at": None, "policy_match": True}
+    mismatch = unconfirmed | {"verified_at": datetime.now(UTC), "policy_match": False}
+    for item in (unconfirmed, mismatch):
+        assert "endpoint_unmanaged:mint-kit-a" in endpoint_posture.findings([item], {})
+    assert not endpoint_posture.findings([mismatch | {"policy_match": True}], {})
+
+
+def test_fresh_user_report_does_not_extend_the_last_managed_proof():
+    current = timed("managed")
+    assert endpoint_posture.findings([current], {}) == {}
+    current["verified_at"] = NOW - endpoint_posture.PROOF_MAX_AGE - timedelta(seconds=1)
+    assert list(endpoint_posture.findings([current], {})) == ["endpoint_unmanaged:mint-kit-a"]
