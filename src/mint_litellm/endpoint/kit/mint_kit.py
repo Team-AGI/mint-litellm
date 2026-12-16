@@ -1002,7 +1002,7 @@ def codex_requirements(
     )
 
 
-def reconcile_toml(text: str, commands: dict, runner) -> str:
+def reconcile_toml(text: str, commands: dict, runner, gateway: dict | None = None) -> str:
     """TOML 설정에서 MINT가 쓴 훅 명령과 서버 실행기 줄만 지금 형태로 바꾼다(나머지는 그대로).
 
     ``commands``는 이벤트별 (명령 줄, 제한 시간), ``runner``는 서버 이름의 실행 항목을 돌려준다.
@@ -1013,6 +1013,11 @@ def reconcile_toml(text: str, commands: dict, runner) -> str:
         f"[mcp_servers.{toml(n)}]": n
         for n in found if codex_table_is_ours(codex_table(text, n) or "", n)
     }
+    if gateway:
+        name = gateway["name"]
+        body = codex_table(text, name) or ""
+        if AGENT in body and '"relay"' in body:
+            mine[f"[mcp_servers.{toml(name)}]"] = name
     out, table, seen = [], "", set()
     for line in text.splitlines(keepends=True):
         bare = line.strip()
@@ -3597,7 +3602,11 @@ class Kit:
         agent = f"{self.logical_programs}/{AGENT}"
         contracts = f"{self.logical_programs}/contracts.json"
 
+        gateway = self.gateway()
+
         def runner(name: str) -> dict:
+            if gateway and name == gateway["name"]:
+                return gateway["entry"]
             return {
                 "command": python,
                 "args": ["-I", agent, "run", "--contracts", contracts, "--server", name],
@@ -3616,7 +3625,9 @@ class Kit:
         def claude_mcp(text: str) -> str:
             data = json.loads(text)
             for name, entry in (data.get("mcpServers") or {}).items():
-                if is_ours_entry(entry, name):
+                if is_ours_entry(entry, name) or (
+                    gateway and name == gateway["name"] and relay_entry(entry)
+                ):
                     entry.update(runner(name))
             return json.dumps(data, indent=2)
 
@@ -3639,7 +3650,7 @@ class Kit:
                 jobs.append((
                     self.codex_managed_dir / "managed_config.toml",
                     f"{self.codex_dir}/managed_config.toml",
-                    lambda t: with_codex_wait(reconcile_toml(t, {}, runner)),
+                    lambda t: with_codex_wait(reconcile_toml(t, {}, runner, gateway)),
                 ))  # fmt: skip
         if "cursor" in self.harnesses:
             line = self.hook_line(python, agent, "cursor-pre", contracts)
@@ -3651,7 +3662,7 @@ class Kit:
             jobs.append((
                 self.grok_managed_dir / "managed_config.toml",
                 f"{self.grok_dir}/managed_config.toml",
-                lambda t: reconcile_toml(t, {}, runner),
+                lambda t: reconcile_toml(t, {}, runner, gateway),
             ))  # fmt: skip
         changed = False
         for path, logical, fn in jobs:

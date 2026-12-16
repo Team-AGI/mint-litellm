@@ -23,7 +23,7 @@ def strip_isolation(path):
     text = path.read_text(encoding="utf-8")
     old = re.sub(r"\s*\"-I\",|\"-I\", | -I |'-I' ", lambda m: " " if m[0] == " -I " else "", text)
     assert old != text
-    path.write_text(old, encoding="utf-8")
+    path.write_bytes(old.encode("utf-8"))  # 실행 옵션만 바꾸고 원래 줄바꿈은 유지한다.
 
 
 @pytest.mark.parametrize("windows", [False, True])
