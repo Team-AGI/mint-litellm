@@ -18,23 +18,38 @@ BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash가 필요하다")
 
 
+def snapshot_source(root):
+    for name in ("packs", "export", "buffer", "policy-overrides", "bundles", "config"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+    (root / "bundles/mint.tar.gz").write_bytes(b"policy")
+    (root / "config/litellm.config.yaml").write_bytes(b"{}\n")
+
+
 def run(tmp_path: Path, env_text: str, *args: str, docker_tail: str = "", extra_env=None):
     extra_env = extra_env or {}
     deploy = tmp_path / "deploy"
     deploy.mkdir(exist_ok=True)
     shutil.copy(SCRIPT, deploy / "mint.sh")
-    (deploy / ".env").write_text(env_text, encoding="utf-8")
+    (deploy / ".env").write_text(env_text, encoding="utf-8", newline="\n")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
+    if args[:1] in (("upgrade",), ("backup",)):
+        shutil.copy(SCRIPT.parent / "backup-schedule.sh", deploy)
+        snapshot_source(deploy)
+        (bin_dir / "pg_dump").write_bytes(
+            b'#!/bin/sh\necho "pg_dump $*" >> "$FAKE_DOCKER_LOG"\necho dump\n'
+        )
+        (bin_dir / "pg_dump").chmod(0o755)
     fake = bin_dir / "docker"
     fake.write_text(
         '#!/bin/sh\necho "$@" >> "$FAKE_DOCKER_LOG"\n'
-        'case "$*" in *pg_dump*|*"--entrypoint cat"*) echo dump;; esac\n' + docker_tail,
+        'case "$*" in *" backup once "*) for stamp; do :; done\n'
+        'BACKUP_SOURCE="$PWD" BACKUP_DIR="$PWD/backups" bash backup-schedule.sh once '
+        '"${FAKE_BACKUP_STAMP:-$stamp}"'
+        ' || exit 1;; *pg_dump*|*"--entrypoint cat"*) echo dump;; esac\n' + docker_tail,
         encoding="utf-8",
+        newline="\n",
     )
-    if args[:1] == ("upgrade",):  # 백업이 설정 파일을 복사한다
-        (deploy / "config").mkdir(exist_ok=True)
-        (deploy / "config" / "litellm.config.yaml").write_text("{}\n", encoding="utf-8")
     fake.chmod(0o755)
     fakes = {  # 호스트 주기 실행 등록이 시험 기기를 건드리지 않게 대역으로 바꾼다
         "systemctl": 'echo "$@" >> "$FAKE_HOST_LOG"\n[ -z "$FAKE_NO_SYSTEMD" ]\n',
@@ -673,6 +688,7 @@ def test_backup_says_the_env_file_and_secrets_folder_are_not_included(tmp_path):
     result, _, _ = run(tmp_path, "POSTGRES_PASSWORD=x\n", "backup")
     assert result.returncode == 0, result.stderr
     assert ".env와 비밀 폴더" in result.stdout
+    assert list((tmp_path / "deploy/backups").glob("*/SHA256SUMS"))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX 권한")
@@ -787,15 +803,29 @@ def test_the_daily_backup_keeps_the_newest_seven_and_drops_a_failed_dump(tmp_pat
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     dump = bin_dir / "pg_dump"
-    dump.write_text('#!/bin/sh\n[ "$FAIL" = 1 ] && exit 1\necho dump\n', encoding="utf-8")
+    dump.write_bytes(b'#!/bin/sh\n[ "$FAIL" = 1 ] && exit 1\necho dump\n')
     dump.chmod(0o755)
-    (bin_dir / "sleep").write_text("#!/bin/sh\nkill $PPID\n", encoding="utf-8")
+    (bin_dir / "sleep").write_bytes(b"#!/bin/sh\nkill $PPID\n")
     (bin_dir / "sleep").chmod(0o755)
     script = SCRIPT.parent / "backup-schedule.sh"
+    source = tmp_path / "snapshot"
+    snapshot_source(source)
+    (source / "buffer/pending.open").write_bytes(b"record\n")
+    (source / "export/latest.json").write_bytes(b"latest")
+    (source / "packs/ready").mkdir()
+    (source / "packs/ready/manifest.json").write_bytes(b"manifest")
+    (source / "packs/.pack-busy").mkdir()
+    (source / "policy-overrides/org.rego").write_bytes(b"policy")
+    (source / ".env").write_bytes(b"secret")
 
     def once(fail: str):
-        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-               "BACKUP_DIR": root.as_posix(), "FAIL": fail}
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "BACKUP_DIR": root.as_posix(),
+            "BACKUP_SOURCE": source.as_posix(),
+            "FAIL": fail,
+        }
         subprocess.run([BASH, str(script)], env=env, capture_output=True, timeout=30)
 
     once("1")
@@ -804,6 +834,60 @@ def test_the_daily_backup_keeps_the_newest_seven_and_drops_a_failed_dump(tmp_pat
     names = sorted(p.name for p in root.iterdir())
     assert len(names) == 7 and names[0] == "20000103T000000Z"
     assert (root / names[-1] / "mint.sql").read_text(encoding="utf-8") == "dump\n"
+
+    from mint_litellm.control import backup
+
+    latest = root / names[-1]
+    backup.check_directory(latest, "default")
+    listing = (latest / "SHA256SUMS").read_text(encoding="utf-8")
+    for part in (
+        "packs/ready/manifest.json",
+        "export/latest.json",
+        "buffer/pending.open",
+        "policy-overrides/org.rego",
+        "litellm.config.yaml",
+        "mint.tar.gz",
+    ):
+        assert part in listing
+    assert ".env" not in listing and not (latest / "state/packs/.pack-busy").exists()
+
+
+@pytest.mark.parametrize("failed", ["check", "publish", "none"])
+def test_full_restore_checks_before_stopping_and_publishes_before_start(tmp_path, failed):
+    deploy = tmp_path / "deploy"
+    result, _, _ = run(tmp_path, "POSTGRES_PASSWORD=x\n", "backup")
+    assert result.returncode == 0, result.stderr
+    folder = next((deploy / "backups").iterdir())
+    (deploy / "policy-overrides/current.rego").write_bytes(b"present")
+    tail = """
+case "$*" in
+    *" restore-files check") [ "$FAILED" != check ] || exit 1 ;;
+    *" restore-files publish") [ "$FAILED" != publish ] || exit 1 ;;
+esac
+"""
+    result, _, _ = run(
+        tmp_path,
+        "POSTGRES_PASSWORD=x\n",
+        "restore",
+        str(folder),
+        docker_tail=tail,
+        extra_env={"FAILED": failed},
+    )
+    log = (tmp_path / "docker.log").read_text(encoding="utf-8")
+    assert "restore-files check" in log
+    if failed == "check":
+        assert "stop litellm" not in log and "DROP DATABASE" not in log
+    else:
+        assert log.index("restore-files check") < log.index("apply_migrations")
+        assert log.index("apply_migrations") < log.index("stop litellm")
+        assert log.index("DROP DATABASE IF EXISTS litellm") < log.index("restore-files publish")
+    if failed == "none":
+        assert result.returncode == 0, result.stderr
+        assert log.index("restore-files publish") < log.index("up -d opa litellm")
+        assert not (deploy / "policy-overrides/current.rego").exists()
+        assert list((deploy / "backups").glob("*/original/current.rego"))
+    else:
+        assert result.returncode != 0 and "up -d opa litellm" not in log
 
 
 def test_the_compose_file_runs_the_daily_backup_with_a_restart_policy():
@@ -867,23 +951,43 @@ def test_upgrade_registers_one_systemd_user_timer_and_a_rerun_adds_no_second(tmp
 
 def test_without_systemd_a_single_crontab_line_is_kept_and_replaced(tmp_path):
     env = HEAL_ENV.format(s=tmp_path / "secrets")
-    for _ in range(2):
-        result, _, home = run(tmp_path, env, "upgrade", extra_env={"FAKE_NO_SYSTEMD": "1"})
+    stamp = "19991231T235959Z"
+    backups = tmp_path / "deploy/backups"
+    for expected in (stamp, "20000101T000000Z"):
+        result, _, home = run(
+            tmp_path, env, "upgrade",
+            extra_env={"FAKE_NO_SYSTEMD": "1", "FAKE_BACKUP_STAMP": stamp},
+        )
         assert result.returncode == 0, result.stderr
+        assert f"백업: backups/{expected}" in result.stdout
+        assert (backups / expected / "SHA256SUMS").is_file()
+        if expected == stamp:
+            (tmp_path / "deploy/policy-overrides/new.rego").write_bytes(b"policy")
+    assert not (backups / stamp / "state/policy-overrides/new.rego").exists()
+    assert (backups / expected / "state/policy-overrides/new.rego").read_bytes() == b"policy"
     lines = (home / "cron.txt").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1 and lines[0].startswith("*/10 * * * * ")
     assert "mint.sh heal" in lines[0]
 
 
-def test_auto_heal_off_registers_nothing_and_removes_what_exists(tmp_path):
+def test_auto_heal_off_registers_nothing_and_removes_what_exists(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_BACKUP_STAMP", "20000101T000000Z")
     env = HEAL_ENV.format(s=tmp_path / "secrets")
-    run(tmp_path, env, "upgrade")
-    run(tmp_path, env, "upgrade", extra_env={"FAKE_NO_SYSTEMD": "1"})
+    result, _, home = run(tmp_path, env, "upgrade")
+    assert result.returncode == 0, result.stderr
+    assert len(list((home / ".config/systemd/user").iterdir())) == 2
+    result, _, home = run(tmp_path, env, "upgrade", extra_env={"FAKE_NO_SYSTEMD": "1"})
+    assert result.returncode == 0, result.stderr
+    assert "mint.sh heal" in (home / "cron.txt").read_text(encoding="utf-8")
     off = env + "MINT_AUTO_HEAL=0\n"
-    _, _, home = run(tmp_path, off, "upgrade")
+    result, _, home = run(tmp_path, off, "upgrade")
+    assert result.returncode == 0, result.stderr
+    assert (home / "cron.txt").read_text(encoding="utf-8").strip() == ""
     assert list((home / ".config/systemd/user").iterdir()) == []
     assert "disable --now" in (tmp_path / "host.log").read_text(encoding="utf-8")
-    _, _, home = run(tmp_path, off, "upgrade", extra_env={"FAKE_NO_SYSTEMD": "1"})
+    result, _, home = run(tmp_path, off, "upgrade", extra_env={"FAKE_NO_SYSTEMD": "1"})
+    assert result.returncode == 0, result.stderr
+    assert len(list((tmp_path / "deploy/backups").glob("*/SHA256SUMS"))) == 4
     assert (home / "cron.txt").read_text(encoding="utf-8").strip() == ""
 
 

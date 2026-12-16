@@ -1,6 +1,6 @@
-"""제어 평면 스키마(``mint``)의 백업과 복원.
+"""배포 백업 폴더의 검증·볼륨 복구와 제어 평면 스키마(``mint``)의 백업과 복원.
 
-백업 파일은 머리 한 줄(JSON)과 본문으로 이루어진다. 본문은 ``pg_dump`` 사용자 지정 형식이거나
+스키마 백업은 머리 한 줄(JSON)과 본문으로 이루어진다. 본문은 ``pg_dump`` 사용자 지정 형식이거나
 (``pg_dump``가 있을 때) 표별 논리 내보내기(JSON)이다. LiteLLM 데이터베이스는 읽지도 쓰지도 않는다.
 암호화는 이미 설치된 ``cryptography``의 AES-GCM만 쓰며, 없으면 암호문을 만들지 않고 거부한다.
 """
@@ -209,3 +209,100 @@ def restore(url: str, head: dict, body: bytes) -> None:
             conn.execute(
                 f'INSERT INTO mint."{t}" ({cols}) SELECT {cols}'
                 f' FROM jsonb_populate_recordset(NULL::mint."{t}", %s::jsonb)', (json.dumps(rows),))
+
+
+# 배포용 백업은 단일 스키마 백업과 별개로, 볼륨이 커도 한 파일씩 검증한다.
+DEPLOY_FILES = ("instance", "mint.sql", "litellm.sql", "mint.tar.gz", "litellm.config.yaml")
+STATE_DIRS = ("packs", "export", "buffer", "policy-overrides")
+
+
+def _digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def check_directory(root: Path, instance_id: str) -> None:
+    """목록에서 경로를 가져오지 않고 실제 파일로 전체 목록을 재구성한다."""
+    state = root / "state"
+    if {p.name for p in root.iterdir()} != {*DEPLOY_FILES, "state", "SHA256SUMS"}:
+        raise ControlError("백업 폴더에 빠지거나 추가된 항목이 있습니다.")
+    if (
+        state.is_symlink()
+        or not state.is_dir()
+        or {p.name for p in state.iterdir()} != set(STATE_DIRS)
+    ):
+        raise ControlError("백업의 운영 상태 폴더 구성이 다릅니다.")
+    for name in (*DEPLOY_FILES, "SHA256SUMS"):
+        path = root / name
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ControlError(f"백업 파일을 확인하십시오 ({name}).")
+    if not instance_id or Path(instance_id).name != instance_id or instance_id == "..":
+        raise ControlError("인스턴스 이름을 확인하십시오.")
+    if (root / "instance").read_text(encoding="utf-8") != instance_id + "\n":
+        raise ControlError("백업과 현재 인스턴스가 다릅니다.")
+
+    paths = [root / name for name in DEPLOY_FILES]
+    pending = [state / name for name in STATE_DIRS]
+    while pending:
+        folder = pending.pop()
+        if folder.is_symlink() or not folder.is_dir():
+            raise ControlError("백업에 잘못된 폴더가 있습니다.")
+        for path in folder.iterdir():
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                raise ControlError("백업에 링크 또는 특수 파일이 있습니다.")
+            (pending if path.is_dir() else paths).append(path)
+    if any(not p.is_dir() for p in (state / "packs").iterdir()) or any(
+        not p.is_file() for p in (state / "buffer").iterdir()
+    ):
+        raise ControlError("실행 묶음 또는 미전송 기록의 구성이 다릅니다.")
+    names = sorted(p.relative_to(root).as_posix().encode() for p in paths)
+    with (root / "SHA256SUMS").open("rb") as manifest:
+        for name in names:
+            expected = _digest(root / name.decode()).encode() + b" *" + name + b"\n"
+            if manifest.readline() != expected:
+                raise ControlError(f"백업 파일 목록 또는 해시가 다릅니다 ({name.decode()}).")
+        if manifest.read(1):
+            raise ControlError("백업 목록에 없는 파일을 참조합니다.")
+
+
+def restore_volumes(state: Path, target: Path) -> None:
+    """쓰는 서비스를 멈춘 뒤 게시한다. 기존 철회·봉인과 재적재 대기 기록을 보존한다."""
+    for volume in ("packs", "export", "buffer"):
+        dest = target / volume
+        dest.mkdir(exist_ok=True)
+        for src in (state / volume).iterdir():
+            out = dest / src.name
+            if out.is_symlink():
+                raise ControlError(f"복원 대상에 링크가 있습니다 ({out}).")
+            if volume == "export" and out.is_dir() and any(out.iterdir()):
+                # 인스턴스의 latest·negative·복원 표지는 한 세트로 보존한다.
+                # 월별 원장 보관 파일은 아직 없는 것만 채운다.
+                if src.name == "events":
+                    for entry in src.iterdir():
+                        path = out / entry.name
+                        if entry.is_file() and not path.is_symlink() and not path.exists():
+                            with tempfile.TemporaryDirectory(dir=dest) as temp:
+                                staged = Path(temp) / "event"
+                                shutil.copyfile(entry, staged)
+                                staged.replace(path)
+                continue
+            if volume == "buffer" and out.is_file():
+                digest = _digest(src)
+                if _digest(out) == digest:
+                    continue
+                out = dest / f"restored-{digest}.jsonl"
+            with tempfile.TemporaryDirectory(dir=dest) as temp:
+                staged = Path(temp) / "data"
+                if src.is_dir():
+                    shutil.copytree(src, staged)
+                else:
+                    shutil.copyfile(src, staged)
+                old = Path(temp) / "old"
+                if out.is_dir():
+                    out.rename(old)
+                try:
+                    staged.replace(out)
+                except OSError:
+                    if old.exists():
+                        old.rename(out)
+                    raise

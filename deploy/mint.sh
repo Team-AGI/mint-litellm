@@ -435,7 +435,7 @@ cmd_heal() {
 # MINT_AUTO_HEAL=0이면 등록하지 않고 있으면 지운다. 실패해도 기동은 계속한다.
 HEAL_ID="mint-heal-$(printf %s "$PWD" | cksum | cut -d' ' -f1)"
 HEAL_UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-heal_cron_strip() { { crontab -l 2>/dev/null < /dev/null || true; } | grep -vF "# $HEAL_ID" || true; }
+heal_cron_strip() { { crontab -l 2>/dev/null < /dev/null || true; } | grep -v "# $HEAL_ID$" || true; }
 write_unit() { # 내용이 다르면 쓰고 1을 낸다
     local file="$1" text="$2"
     printf '%b' "$text" | cmp -s - "$file" 2>/dev/null && return 0
@@ -443,18 +443,25 @@ write_unit() { # 내용이 다르면 쓰고 1을 낸다
     HEAL_CHANGED=1
 }
 register_heal() {
-    local want=1
     HEAL_CHANGED=0
-    [ "$(env_value MINT_AUTO_HEAL)" = "0" ] && want=0
-    if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1 < /dev/null; then
-        if [ "$want" -eq 0 ]; then
-            if [ -e "$HEAL_UNIT_DIR/$HEAL_ID.timer" ]; then
+    if [ "$(env_value MINT_AUTO_HEAL)" = "0" ]; then
+        # 설치 후 사용자 타이머의 사용 가능 여부가 바뀌어도 두 곳의 등록을 모두 정리한다.
+        if [ -e "$HEAL_UNIT_DIR/$HEAL_ID.timer" ] || [ -e "$HEAL_UNIT_DIR/$HEAL_ID.service" ]; then
+            if command -v systemctl >/dev/null 2>&1; then
                 systemctl --user disable --now "$HEAL_ID.timer" < /dev/null || true
-                rm -f "$HEAL_UNIT_DIR/$HEAL_ID.timer" "$HEAL_UNIT_DIR/$HEAL_ID.service"
+            fi
+            rm -f -- "$HEAL_UNIT_DIR/$HEAL_ID.timer" "$HEAL_UNIT_DIR/$HEAL_ID.service"
+            if command -v systemctl >/dev/null 2>&1; then
                 systemctl --user daemon-reload < /dev/null || true
             fi
-            return 0
         fi
+        local cron
+        if cron=$(crontab -l 2>/dev/null < /dev/null) && grep -q "# $HEAL_ID$" <<< "$cron"; then
+            grep -v "# $HEAL_ID$" <<< "$cron" | crontab - || true
+        fi
+        return 0
+    fi
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1 < /dev/null; then
         mkdir -p "$HEAL_UNIT_DIR"
         write_unit "$HEAL_UNIT_DIR/$HEAL_ID.service" "[Unit]\nDescription=MINT 키 거부 자동 복구\n\n[Service]\nType=oneshot\nWorkingDirectory=$PWD\nExecStart=/usr/bin/env bash $PWD/mint.sh heal\n"
         write_unit "$HEAL_UNIT_DIR/$HEAL_ID.timer" "[Unit]\nDescription=MINT 키 거부 자동 복구(10분마다)\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=10min\n\n[Install]\nWantedBy=timers.target\n"
@@ -467,12 +474,6 @@ register_heal() {
         return 0
     fi
     command -v crontab >/dev/null 2>&1 || return 0
-    if [ "$want" -eq 0 ]; then
-        if { crontab -l 2>/dev/null < /dev/null || true; } | grep -qF "# $HEAL_ID"; then
-            heal_cron_strip | crontab - || true
-        fi
-        return 0
-    fi
     { heal_cron_strip; echo "*/10 * * * * cd '$PWD' && ./mint.sh heal >/dev/null 2>>.heal.log < /dev/null # $HEAL_ID"; } \
         | crontab - || true
 }
@@ -665,24 +666,22 @@ cmd_rotate_kit_key() {
     echo "단말 키트 서명 키를 적용했습니다."
 }
 
-# 백업은 데이터베이스 두 개, 정책 번들, LiteLLM 설정을 한 폴더에 모은다. 하나라도 비면 폴더를 지운다.
+# 예약·콘솔 요청과 같은 실행 경로로 전체 백업을 만든다.
 cmd_backup() {
     require_env
-    local dir
-    dir="backups/$(date -u +%Y%m%dT%H%M%SZ)"
+    local stamp
     ensure_backup_dir
-    mkdir -p "$dir"
-    for database in mint litellm; do
-        "${COMPOSE[@]}" exec -T postgres pg_dump -U postgres -d "$database" < /dev/null > "$dir/$database.sql"
-    done
-    "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint cat control "$BUNDLE_FILE" < /dev/null > "$dir/mint.tar.gz"
-    cp config/litellm.config.yaml "$dir/litellm.config.yaml"
-    for file in mint.sql litellm.sql mint.tar.gz litellm.config.yaml; do
-        [ -s "$dir/$file" ] || { rm -rf "$dir"; fail "백업의 $file이 비어 있어 폴더를 지웠습니다."; }
-    done
-    BACKUP_DIR="$dir"
-    echo "백업: $dir (mint.sql, litellm.sql, mint.tar.gz, litellm.config.yaml; 기록에 민감한 값이 포함될 수 있으므로 안전하게 보관하십시오)"
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    stamp="$("${COMPOSE[@]}" run --rm --no-deps -T backup once "$stamp" < /dev/null)"
+    [[ $stamp =~ ^[0-9]{8}T[0-9]{6}Z$ && -s "backups/$stamp/SHA256SUMS" ]] \
+        || fail "완료된 백업 폴더를 확인할 수 없습니다."
+    BACKUP_DIR="backups/$stamp"
+    echo "백업: $BACKUP_DIR (두 데이터베이스, 정책과 설정, 실행 묶음, 감사 내보내기, 미전송 기록, SHA256SUMS)"
     echo "이 백업에는 .env와 비밀 폴더($(env_value MINT_SECRETS_DIR))가 들어 있지 않습니다. 두 곳도 따로 안전하게 보관하십시오."
+}
+
+restore_state() {
+    "${COMPOSE[@]}" run --rm --no-deps -T -v "$1:/backup:ro" restore-files "$2" < /dev/null
 }
 
 restore_policy_files() {
@@ -718,7 +717,7 @@ else:
 ' "$1" "$BUNDLE_FILE" "$2"
 }
 
-# 매일 백업은 DB 두 개만 담는다. 수동 백업은 같은 폴더의 정책 번들과 LiteLLM 설정도 되돌린다.
+# 이전 형식의 DB 전용 백업과 정책·설정 포함 백업도 읽는다.
 cmd_restore() (
     require_env
     local dir="${1:-}" database config_tmp="" step="백업 확인" stopped=0
@@ -733,22 +732,43 @@ cmd_restore() (
             [ "$stopped" = 0 ] || echo "서비스가 중지됐거나 복구가 일부 진행됐을 수 있습니다. 원인을 고친 뒤 같은 백업 폴더로 다시 복구하십시오." >&2
         fi
     ' EXIT
-    if [ -e "$dir/mint.tar.gz" ] || [ -e "$dir/litellm.config.yaml" ]; then
+    local full=0 previous
+    dir="$(cd -- "$dir" && pwd -P)"
+    if [[ -e "$dir/SHA256SUMS" || -e "$dir/instance" || -e "$dir/state" || -L "$dir/SHA256SUMS" || -L "$dir/state" ]]; then
+        full=1
+        "${COMPOSE[@]}" build litellm
+        restore_state "$dir" check
+    fi
+    if [ "$full" = 1 ] || [ -e "$dir/mint.tar.gz" ] || [ -e "$dir/litellm.config.yaml" ]; then
         if [ ! -s "$dir/mint.tar.gz" ] || [ ! -s "$dir/litellm.config.yaml" ]; then
             fail "전체 백업에는 mint.tar.gz와 litellm.config.yaml이 모두 있어야 합니다."
         fi
         mkdir -p config
         config_tmp="$(mktemp -p config --suffix=.restore)"
         cp -- "$dir/litellm.config.yaml" "$config_tmp"
-        "${COMPOSE[@]}" build litellm
+        [ "$full" = 1 ] || "${COMPOSE[@]}" build litellm
         restore_policy_files check "${config_tmp##*/}" < "$dir/mint.tar.gz"
     else
         echo "경고: DB 전용 백업입니다. 현재 정책 번들과 LiteLLM 설정을 사용합니다. 복구 뒤 ./mint.sh cli check로 정책을 대조하십시오." >&2
     fi
     step="데이터베이스 복구"
     "${COMPOSE[@]}" up -d --wait postgres
+    if [ "$full" = 1 ]; then
+        # pg_dump에는 클러스터 역할이 없다. 빈 설치의 initdb가 만든 mint에만 적용한다.
+        step="복구용 데이터베이스 역할 준비"
+        env "MINT_DATABASE_URL=postgresql://postgres:$(env_value POSTGRES_PASSWORD)@postgres:5432/mint" \
+            "${COMPOSE[@]}" run --rm --no-deps -T -e MINT_DATABASE_URL --entrypoint python control -c '
+import os
+import psycopg
+from mint_litellm.control.db.migrate import apply_migrations
+with psycopg.connect(os.environ["MINT_DATABASE_URL"]) as conn:
+    if conn.execute("SELECT to_regnamespace(%s)", ("mint",)).fetchone()[0] is None:
+        apply_migrations(conn)
+' < /dev/null
+        step="데이터베이스 복구"
+    fi
     stopped=1
-    "${COMPOSE[@]}" --profile worker --profile console stop litellm worker inspector console backup
+    "${COMPOSE[@]}" --profile worker --profile console stop litellm worker inspector console backup scanner
     if [ -n "$config_tmp" ]; then
         "${COMPOSE[@]}" stop opa
     fi
@@ -761,6 +781,17 @@ cmd_restore() (
         restore_policy_files publish "${config_tmp##*/}" < "$dir/mint.tar.gz"
         mv -fT -- "$config_tmp" config/litellm.config.yaml
         config_tmp=""
+    fi
+    if [ "$full" = 1 ]; then
+        step="실행 묶음·감사 내보내기·미전송 기록 복구"
+        restore_state "$dir" publish
+        step="조직 정책 복구"
+        ensure_backup_dir
+        previous="$(mktemp -d -p backups)"
+        cp -R -- "$dir/state/policy-overrides" "$previous/new"
+        mv -T -- policy-overrides "$previous/original"
+        mv -T -- "$previous/new" policy-overrides
+        echo "복원 전 조직 정책은 $previous/original에 보관했습니다."
     fi
     step="서비스 재기동"
     cmd_up
