@@ -610,8 +610,7 @@ def sync_server(ctx: JobContext) -> None:
     if active:
         resolve_alert(conn, inst, key)
         current = client.get_server(server_id) or server
-        if current.get("allow_all_keys") is True:
-            _close_allow_all_keys(ctx, client, server_id, current)
+        _close_allow_all_keys(ctx, client, server_id, current)
         fill_call_limits(ctx, client, server_id, current)
         pinned = _pin_step(ctx, client, server_id)
     else:
@@ -1278,7 +1277,9 @@ def _check_identity(ctx: JobContext, server_id: str, server: dict) -> None:
         )
 
 
-def _reconcile_server(ctx: JobContext, client: LiteLLMSync, server_id: str) -> None:
+def _reconcile_server(
+    ctx: JobContext, client: LiteLLMSync, server_id: str, *, wanted: bool
+) -> None:
     conn, inst = ctx.conn, ctx.instance_id
     key = f"sync_divergence:server:{server_id}"
     server = client.get_server(server_id)
@@ -1299,8 +1300,6 @@ def _reconcile_server(ctx: JobContext, client: LiteLLMSync, server_id: str) -> N
                 enqueue_job(_actor_context(ctx), "sync_server", server_id)
         return
     _check_identity(ctx, server_id, server)
-    _close_allow_all_keys(ctx, client, server_id, server)
-    fill_call_limits(ctx, client, server_id, server)
     status = server.get("approval_status")
     grant = fetchone(
         conn,
@@ -1312,6 +1311,13 @@ def _reconcile_server(ctx: JobContext, client: LiteLLMSync, server_id: str) -> N
         resolve_alert(conn, inst, key)
         if grant is None or grant["observed"] is not True or _pin_due(conn, inst, server_id):
             enqueue_job(_actor_context(ctx), "sync_server", server_id)
+            # 유효한 승인이 있으면 후속 동기화에서 한 번만 보정한다.
+            # 기한 밖 승인만 남았으면 후속 작업이 일찍 끝나므로 여기에서 처리한다.
+            if wanted:
+                return
+    _close_allow_all_keys(ctx, client, server_id, server)
+    fill_call_limits(ctx, client, server_id, server)
+    if status == "active":
         return
     raise_alert(conn, inst, kind="sync_divergence", severity="high", dedup_key=key,
                 subject={"server_id": server_id, "reason": "not_active", "status": status})
@@ -1371,13 +1377,14 @@ def sync_reconcile(ctx: JobContext) -> None:
         _reconcile_target(ctx, client, target["kind"], target["id"], window)
     servers = fetchall(
         conn,
-        "SELECT DISTINCT server_id FROM mint.approvals WHERE instance_id = %s"
-        " AND status IN ('active', 'pending') ORDER BY 1",
+        "SELECT server_id, bool_or(valid_until > now() AND (status = 'pending' OR"
+        " valid_from <= now())) AS wanted FROM mint.approvals WHERE instance_id = %s"
+        " AND status IN ('active', 'pending') GROUP BY server_id ORDER BY 1",
         (inst,),
     )
     for server in servers:
         ctx.checkpoint()
-        _reconcile_server(ctx, client, server["server_id"])
+        _reconcile_server(ctx, client, server["server_id"], wanted=server["wanted"])
     _overdue_activations(ctx)
     _finalize_terminating(ctx)
     request_kit_key_sync(_actor_context(ctx))

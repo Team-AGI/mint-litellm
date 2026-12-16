@@ -807,6 +807,12 @@ def policy_page(request: Request, actor: Actor, error=None, status=200):
     shadow = reads.policy_shadow(actor.conn, actor.instance)
     active = audit_report.active_policy(actor)
     rules = (active["catalog"] or {}).get("rules", [])
+    # 활성 판본이 없을 때만 배포판 이름을 참조한다. 검증에 실패한 조직 판본은 대체하지 않는다.
+    names_from = rules
+    if active["state"] == "none":
+        source = actor.config.policy_source
+        catalog = audit_report.load_catalog(source.root if source else None)
+        names_from = (catalog or {}).get("rules", [])
     setting = reads.settings(actor.conn, actor.instance)
     totals = dashboard_reads.decision_totals(actor.conn, actor.instance, hours)
     ceiling = actor.config.control.mode_ceiling.value
@@ -857,7 +863,7 @@ def policy_page(request: Request, actor: Actor, error=None, status=200):
         "cards": cards,
         "tiles": tiles,
         "effect": dashboard_reads.policy_effect(actor.conn, actor.instance, hours),
-        "names": {r["id"]: r["description"] for r in rules if r.get("description")},
+        "names": {r["id"]: r["description"] for r in names_from if r.get("description")},
     }
     return render(request, "policy.html", ctx, actor=actor, status=status)
 

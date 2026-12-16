@@ -952,6 +952,8 @@ def test_an_allow_all_keys_that_cannot_be_closed_raises_a_divergence(admin, fake
     drain(worker)
     [alert] = alerts(admin, "sync_divergence")
     assert alert["subject"]["reason"] == "allow_all_keys_still_enabled"
+    assert alert["count"] == 1
+    assert len(fake.writes()) == 1
     fake.ignore_allow_all_keys = False
     fake.fail_writes["/v1/mcp/server"] = 403
     reconcile(admin)
@@ -964,6 +966,17 @@ def test_an_allow_all_keys_that_cannot_be_closed_raises_a_divergence(admin, fake
     drain(worker)
     assert fake.servers["srv-1"]["allow_all_keys"] is False
     assert alerts(admin, "sync_divergence")[0]["status"] == "resolved"
+
+
+def test_reconcile_closes_all_keys_even_before_an_approval_starts(admin, fake, worker):
+    add_server(admin)
+    fake.add_server("srv-1")
+    fake.servers["srv-1"]["allow_all_keys"] = True
+    add_approval(admin, "user", "u1", valid_from="now() + interval '1 hour'")
+    reconcile(admin)
+    drain(worker)
+    assert fake.servers["srv-1"]["allow_all_keys"] is False
+    assert len(fake.writes()) == 1
 
 
 def test_empty_call_limits_are_filled_and_operator_values_are_kept(admin, fake, worker):

@@ -113,6 +113,9 @@ async def activate_against_fake_opa(
         )
     finally:
         server.close()
+        # 제한 시각과 연결 수립이 겹치면 요청을 받기 전인 소켓이 남을 수 있다.
+        if hasattr(server, "close_clients"):
+            server.close_clients()
         await server.wait_closed()
     return published, conn.statements, reads
 
