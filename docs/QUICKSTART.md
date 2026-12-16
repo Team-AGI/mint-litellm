@@ -6,10 +6,10 @@
 
 Docker Compose를 사용할 수 있는 Linux 서버에서 실행합니다. 배포 묶음은 LiteLLM, MINT 플러그인·콘솔·작업 실행기, PostgreSQL, Redis, OPA를 함께 올립니다.
 
-`git clone`은 `v0.1.0` 태그가 공개된 뒤 사용할 수 있습니다. 해당 버전의 소스가 이미 있다면 저장소 루트에서 `cd deploy`로 이동해 `cp .env.example .env`부터 실행합니다.
+`v0.2.0` 소스를 이미 내려받았다면 저장소 루트에서 `cd deploy`로 이동해 `cp .env.example .env`부터 실행합니다.
 
 ```sh
-git clone --branch v0.1.0 https://github.com/Team-AGI/mint-litellm.git
+git clone --branch v0.2.0 https://github.com/Team-AGI/mint-litellm.git
 cd mint-litellm/deploy
 cp .env.example .env
 ```
