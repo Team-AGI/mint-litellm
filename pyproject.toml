@@ -53,7 +53,7 @@ dev = [
 ]
 
 [project.urls]
-Repository = "https://github.com/MCP-governance/mint-litellm"
+Repository = "https://github.com/Team-AGI/mint-litellm"
 
 [project.scripts]
 mint-litellm = "mint_litellm.cli:main"
