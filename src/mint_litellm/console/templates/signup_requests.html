@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% import "macros.html" as m %}
 {% block title %}가입 요청 · MINT{% endblock %}
 {% block body %}<h1>가입 요청</h1>
-{% if invite_code %}<div class="effect" role="status">가입 요청 화면에서 한 번만 사용할 수 있는 초대 코드입니다. 24시간 안에 사용하십시오. <code>{{ invite_code }}</code></div>{% endif %}
+{% if invite_code %}<div class="effect" role="status">가입 요청 화면에서 한 번만 사용할 수 있는 초대 코드입니다. 24시간 안에 사용하십시오. <strong>{{ invite_code }}</strong></div>{% endif %}
 {% if active_orgs %}
 <h2>조직 구성원 초대</h2>
 <form method="post" action="/signup-requests/invite" class="filters" hx-boost="false">

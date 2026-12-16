@@ -265,7 +265,7 @@ def test_invite_is_bound_to_identity_role_organization_and_expiry(world, monkeyp
     def issue():
         response = admin.post("/signup-requests/invite", data=params)
         assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
-        return re.search(r"<code>([A-Za-z0-9_-]{32})</code>", response.text)[1]
+        return re.search(r"<strong>([A-Za-z0-9_-]{32})</strong>", response.text)[1]
 
     def accept(code, email="member"):
         client = world.client
