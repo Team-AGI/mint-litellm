@@ -92,3 +92,27 @@ def test_test_waits_for_the_runner_result(mint, monkeypatch):
     assert "성공" in out
     code, _, err = mint.run("siem", "test", "none", "--no-wait", token=token)
     assert code != 0
+
+
+def test_ocsf_cli_parses_and_preserves_the_collection_path():
+    from mint_litellm import cli
+    from mint_litellm.control import siem
+
+    url = "https://s.test/ingest"
+    args = cli.build_parser().parse_args(
+        ["siem", "add", "soc", "--kind", "ocsf", "--endpoint", url]
+    )
+    assert args.kind == "ocsf" and siem.normalize_endpoint(args.kind, args.endpoint) == url
+
+
+def test_ocsf_cli_add_and_test(mint):
+    token = bootstrap(mint)
+    args = ("siem", "add", "soc", "--kind", "ocsf", "--endpoint")
+    code, _, err = mint.run(*args, "http://s.test/events", token=token)
+    assert code != 0 and "HTTPS" in err
+    code, _, err = mint.run(*args, "https://s.test/events", token=token)
+    assert code == 0, err
+    code, out, _ = mint.run("siem", "list", "--json", token=token)
+    assert code == 0 and json.loads(out)["targets"][0]["kind"] == "ocsf"
+    code, _, err = mint.run("siem", "test", "soc", "--no-wait", token=token)
+    assert code == 0, err

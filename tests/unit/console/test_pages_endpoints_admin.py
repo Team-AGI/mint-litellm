@@ -307,3 +307,30 @@ def test_a_siem_token_can_be_typed_on_the_screen_and_is_never_shown_again(
     both = form_post(world, admin, "/admin/siem", name="b", kind="hec",
                      endpoint="https://s.test:8088", secret="x", token="MINT_SIEM_A")
     assert both.status_code == 400
+
+
+def test_ocsf_admin_registers_https_and_requests_a_test(world, admin):
+    html = admin.get("/admin?tab=transfer").text
+    assert '<option value="ocsf">OCSF 1.4 (HTTPS)</option>' in html
+    bad = form_post(
+        world, admin, "/admin/siem", name="soc", kind="ocsf", endpoint="http://siem.test/events"
+    )
+    assert bad.status_code == 400 and "HTTPS" in bad.text
+    ok = form_post(
+        world,
+        admin,
+        "/admin/siem",
+        name="soc",
+        kind="ocsf",
+        endpoint="https://siem.test/events",
+        index="unused",
+    )
+    assert ok.status_code == 303
+    viewer = world.session_client("viewer")
+    path = "/admin/siem/soc/test"
+    assert form_post(world, viewer, path).status_code == 403
+    assert form_post(world, admin, path).status_code == 303
+    assert world.query(
+        "SELECT kind, endpoint, options, test_requested_at IS NOT NULL "
+        "FROM mint.siem_targets WHERE name = 'soc'"
+    ) == [("ocsf", "https://siem.test/events", {}, True)]

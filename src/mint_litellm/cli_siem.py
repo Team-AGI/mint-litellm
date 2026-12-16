@@ -18,7 +18,7 @@ from mint_litellm.types.events import EventKind
 COMMANDS: tuple[CliCommand, ...] = (
     CliCommand(
         path=("siem", "add"),
-        summary="SIEM 전달 대상을 추가한다(syslog·CEF·Splunk HEC·Elastic·OTLP). "
+        summary="SIEM 전달 대상을 추가한다(syslog·CEF·Splunk HEC·Elastic·OTLP·OCSF). "
         "토큰은 환경 변수 이름이나 파일 경로로만 적는다.",
         roles=ADMIN_ONLY,
         events=(EventKind.SIEM_TARGET_ADDED,),
@@ -47,14 +47,15 @@ ARGUMENTS: dict[str, list[Any]] = {
             {
                 "required": True,
                 "choices": list(siem.KINDS),
-                "help": "syslog, cef(syslog 위 CEF), hec(Splunk), elastic, otlp",
+                "help": "syslog, cef(syslog 위 CEF), hec(Splunk), elastic, otlp, ocsf(1.4)",
             },
         ),
         (
             ("--endpoint",),
             {
                 "required": True,
-                "help": "syslog·cef는 tls://호스트:포트·tcp://…·udp://…, 나머지는 http(s)://… 주소",
+                "help": "syslog·cef는 tls://호스트:포트·tcp://…·udp://…, "
+                "OCSF는 https://…, 나머지는 http(s)://… 주소",
             },
         ),
         (("--token-env",), {"help": "토큰이 든 환경 변수 이름(작업 실행기의 환경)"}),

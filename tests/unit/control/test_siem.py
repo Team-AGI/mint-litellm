@@ -176,7 +176,7 @@ def test_backoff_doubles_up_to_a_cap():
 
 
 class Collector(ThreadingHTTPServer):
-    def __init__(self, status=200, body=b"{}"):
+    def __init__(self, status=200, body=b"{}", *, tls=None):
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 size = int(self.headers.get("Content-Length", 0))
@@ -190,6 +190,8 @@ class Collector(ThreadingHTTPServer):
                 pass
 
         super().__init__((LOOPBACK, 0), Handler)
+        if tls:
+            self.socket = tls.wrap_socket(self.socket, server_side=True)
         self.requests, self.status, self.reply = [], status, body
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -509,3 +511,272 @@ def test_a_token_typed_on_screen_is_sealed_and_read_back_by_the_runner(admin, mo
         siem.read_secret("sealed:", {}, {**row, "name": "other"})
     with pytest.raises(ControlError):
         siem.add(admin, INSTANCE, name="t2", secret_ref="env:MINT_SIEM_A", token="t", **kw)
+
+
+def test_ocsf_api_activity_keeps_only_masked_decision_fields():
+    row = decision_row()
+    event = siem.ocsf_event(siem.build_record(row, INSTANCE))
+    assert (event["category_uid"], event["class_uid"], event["type_uid"]) == (6, 6003, 600399)
+    assert event["time"] == 946684799123
+    assert event["metadata"]["version"] == "1.4.0"
+    assert event["metadata"]["uid"] == str(row["event_id"])
+    assert event["metadata"]["profiles"] == ["security_control"]
+    assert event["actor"]["user"]["uid"] == "alice"
+    assert event["src_endpoint"]["uid"] == INSTANCE
+    assert event["api"] == {"operation": "read", "service": {"name": "docs"}}
+    assert event["unmapped"]["policy_ids"] == ["P1", "P2"]
+    assert event["unmapped"]["approval_id"] == "ap-1"
+    assert (event["action_id"], event["status_id"], event["severity_id"]) == (2, 2, 3)
+    text = json.dumps(event, ensure_ascii=False)
+    assert "hunter2" not in text and "비밀 값" not in text and "arguments" not in text
+    row["payload"] = {"v": 2, "enforced_action": "allow", "tool": KEY, "outcome": "observed"}
+    row["kind"] = "discovery_evaluated"
+    allowed = siem.ocsf_event(siem.build_record(row, INSTANCE))
+    assert (allowed["type_uid"], allowed["action_id"], allowed["status_id"]) == (600302, 1, 0)
+    assert KEY not in json.dumps(allowed)
+
+
+@pytest.mark.parametrize(
+    "outcome, status", [("success", 1), ("tool_error", 2), ("unknown", 0), ("output_blocked", 2)]
+)
+def test_ocsf_does_not_infer_tool_success_from_the_decision(outcome, status):
+    kind = "call_outcome_unknown" if outcome == "unknown" else "call_response_received"
+    row = decision_row(kind=kind, payload={"outcome": outcome, "result": "private-result"})
+    event = siem.ocsf_event(siem.build_record(row, INSTANCE))
+    assert event["status_id"] == status
+    assert "action_id" not in event and "private-result" not in json.dumps(event)
+
+
+@pytest.mark.parametrize(
+    "kind, decision, status",
+    [
+        ("approval_granted", None, 1),
+        ("call_approval_rejected", None, 2),
+        ("intake_decided", "approved", 1),
+        ("intake_decided", "exception", 1),
+        ("intake_decided", "rejected", 2),
+    ],
+)
+def test_ocsf_entity_is_the_approval_or_intake(kind, decision, status):
+    row = decision_row(
+        kind=kind,
+        actor="reviewer",
+        subject=None,
+        source_key=f"approval:a1:3:{kind}",
+        payload={"decision": decision, "reason": "private-note"},
+    )
+    event = siem.ocsf_event(siem.build_record(row, INSTANCE))
+    assert (event["category_uid"], event["type_uid"], event["status_id"]) == (3, 300499, status)
+    assert event["actor"]["user"]["uid"] == "reviewer"
+    assert event["entity"]["uid"] == "a1"
+    assert event["unmapped"].get("decision") == decision
+    assert "private-note" not in json.dumps(event)
+
+
+def test_ocsf_finding_lifecycle_has_one_finding_and_distinct_events():
+    uids = set()
+    for version, (kind, status) in enumerate(
+        [("alert_opened", 1), ("alert_acknowledged", 2), ("alert_resolved", 4)], 1
+    ):
+        row = decision_row(
+            kind=kind,
+            source_key=f"alert:alert1:{version}:{kind}",
+            payload={"kind": "call_spike", "severity": "high"},
+        )
+        event = siem.ocsf_event(siem.build_record(row, INSTANCE))
+        assert (event["category_uid"], event["class_uid"]) == (2, 2004)
+        assert (event["type_uid"], event["status_id"]) == (200400 + version, status)
+        assert event["finding_info"]["uid"] == "alert1"
+        if version == 1:
+            assert event["severity_id"] == 4
+        uids.add(event["metadata"]["uid"])
+    assert len(uids) == 3
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://s.test",
+        "https://u:p@s.test",
+        "https://s.test/?k=x",
+        "https://s.test/#x",
+        "https://s.test:invalid",
+    ],
+)
+def test_ocsf_invalid_endpoint_refused_on_save_and_delivery(url, monkeypatch):
+    with pytest.raises(ControlError):
+        siem.normalize_endpoint("ocsf", url)
+    monkeypatch.setattr(siem.httpx, "Client", lambda **opts: pytest.fail("unexpected send"))
+    t = {"kind": "ocsf", "endpoint": url, "secret_ref": None, "options": {}}
+    with pytest.raises(siem.SendError):
+        siem.deliver(t, [siem.probe_record(INSTANCE)])
+
+
+@pytest.fixture
+def secure_receiver(tmp_path, monkeypatch):
+    import ipaddress
+    import ssl
+    from datetime import timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    monkeypatch.setenv("NO_PROXY", LOOPBACK)
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "receiver")])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(hours=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(LOOPBACK))]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    ca, private = tmp_path / "receiver.pem", tmp_path / "key.pem"
+    ca.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    private.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(ca, private)
+    server = Collector(tls=ctx)
+    try:
+        yield (
+            server,
+            {
+                "kind": "ocsf",
+                "endpoint": server.url.replace("http:", "https:") + "/events",
+                "options": {"ca_file": str(ca)},
+                "secret_ref": "env:MINT_SIEM_TOKEN",
+                "name": "soc",
+                "instance_id": INSTANCE,
+                "cursor_seq": 0,
+            },
+        )
+    finally:
+        server.stop()
+
+
+def test_ocsf_https_probe_and_redelivery_after_partial_failure(secure_receiver, monkeypatch):
+    server, t = secure_receiver
+    env = {"MINT_SIEM_TOKEN": "test-token"}
+    siem.deliver(t, [siem.probe_record(INSTANCE)], env)
+    headers, body = server.requests.pop()
+    assert headers["Content-Type"] == "application/json"
+    assert headers["Authorization"] == "Bearer test-token"
+    assert json.loads(body)["metadata"]["log_name"] == "siem_test"
+    assert b"test-token" not in body
+    rows = [
+        decision_row(seal_seq=1),
+        decision_row(
+            kind="approval_granted", source_key="approval:x:1:approval_granted", seal_seq=2
+        ),
+        decision_row(kind="alert_opened", source_key="alert:y:1:alert_opened", seal_seq=3),
+    ]
+    sent, errors = [], []
+    monkeypatch.setattr(siem, "fetchall", lambda conn, sql, args: rows[args[1] :])
+
+    def delivered(conn, target, seq, count):
+        sent.append((seq, count))
+        if seq == 1:
+            server.status = 503
+
+    monkeypatch.setattr(siem, "_delivered", delivered)
+    monkeypatch.setattr(siem, "_failed", lambda conn, t, code, count: errors.append((code, count)))
+    siem._forward(job(None), t, env)
+    assert sent == [(1, 1)] and errors == [("http_503", 1)] and t["cursor_seq"] == 1
+    server.status = 200
+    siem._forward(job(None), t, env)
+    assert sent == [(1, 1), (2, 1), (3, 1)] and t["cursor_seq"] == 3
+    events = [json.loads(body) for _, body in server.requests]
+    assert [e["class_uid"] for e in events] == [6003, 3004, 3004, 2004]
+    assert events[1] == events[2]
+    for headers, body in server.requests:
+        assert headers["Idempotency-Key"] == json.loads(body)["metadata"]["uid"]
+
+
+def test_ocsf_persisted_target_and_worker_probe(admin, secure_receiver):
+    server, config = secure_receiver
+    target(admin, kind="ocsf", endpoint=config["endpoint"], **config["options"])
+    assert siem.request_test(admin, INSTANCE, "t1")
+    add_events(admin, 1)
+    siem.run(job(admin), {})
+    assert [json.loads(b)["metadata"]["log_name"] for _, b in server.requests] == [
+        "siem_test",
+        "server_approved",
+    ]
+    stored = row(admin)
+    assert stored["last_test_error"] is None and stored["last_test_at"]
+    assert stored["cursor_seq"] == stored["sent_total"] == 1
+
+
+def test_ocsf_verifies_the_receiver_certificate_and_rejects_redirects(secure_receiver):
+    server, target = secure_receiver
+    env = {"MINT_SIEM_TOKEN": "test-token"}
+    probe = [siem.probe_record(INSTANCE)]
+    with pytest.raises(siem.SendError) as rejected:
+        siem.deliver({**target, "options": {}}, probe, env)
+    assert rejected.value.code == "tls_error" and not server.requests
+    server.status = 307
+    with pytest.raises(siem.SendError, match="http_307"):
+        siem.deliver(target, probe, env)
+    assert len(server.requests) == 1
+
+
+def test_original_http_format_still_acknowledges_a_whole_batch(collector, monkeypatch):
+    rows = [decision_row(seal_seq=i) for i in (1, 2)]
+    target = {
+        "kind": "hec",
+        "instance_id": INSTANCE,
+        "endpoint": collector.url,
+        "cursor_seq": 0,
+        "options": {},
+        "secret_ref": None,
+    }
+    sent = []
+    monkeypatch.setenv("NO_PROXY", LOOPBACK)
+    monkeypatch.setattr(siem, "fetchall", lambda *args: rows)
+    monkeypatch.setattr(siem, "_delivered", lambda conn, t, seq, n: sent.append((seq, n)))
+    siem._forward(job(None), target, {})
+    assert sent == [(2, 2)]
+    assert len(collector.requests) == 1
+    assert collector.ids() == [str(r["event_id"]) for r in rows]
+
+
+def test_ocsf_upgrade_preserves_the_old_cursor_and_sealed_token(admin):
+    from mint_litellm.control.db import migrate
+
+    # 일회용 DB에서 이전 제약을 재현해 같은 마이그레이션 실행기로 올린다.
+    name = next(n for n, _ in migrate._migration_files() if n.endswith("_siem_ocsf"))
+    with admin.transaction():
+        admin.execute(
+            "ALTER TABLE mint.siem_targets DROP CONSTRAINT siem_targets_kind_check,"
+            " ADD CONSTRAINT siem_targets_kind_check"
+            " CHECK (kind IN ('syslog', 'cef', 'hec', 'elastic', 'otlp'))"
+        )
+        admin.execute("DELETE FROM mint.schema_migrations WHERE name = %s", (name,))
+        admin.execute(
+            "INSERT INTO mint.siem_targets"
+            " (instance_id, name, kind, endpoint, cursor_seq, secret_ref,"
+            " sealed_secret, created_by)"
+            " VALUES (%s, 'old', 'hec', 'https://s.test', 37, 'sealed:', %s, 'root')",
+            (INSTANCE, b"sealed"),
+        )
+        assert migrate.apply_migrations(admin) == [name]
+        target(admin, kind="ocsf", endpoint="https://s.test/events")
+        old = row(admin, "old")
+        assert (old["cursor_seq"], old["sealed_secret"]) == (37, b"sealed")
+        assert row(admin)["kind"] == "ocsf"
+        assert migrate.apply_migrations(admin) == []
