@@ -1,6 +1,6 @@
 {% import "macros.html" as m %}
 <ol class="steps" aria-label="묶음 단계">{% for level, text in pack.stages %}<li class="{{ level }}"><span class="icon" aria-hidden="true">{{ ICONS[level] }}</span>{{ text }}</li>{% endfor %}</ol>
-{% if pack.source_url %}<p>신청 주소 <code>{{ pack.source_url }}</code></p>{% endif %}
+{% if pack.source_url %}<p>신청 주소 {{ pack.source_url }}</p>{% endif %}
 {% if pack.resolving %}<p>저장소의 실행 정보를 확인하고 있습니다.</p>{% endif %}
 {% if pack.ready %}
 <dl class="detail">

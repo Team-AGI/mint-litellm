@@ -117,6 +117,7 @@ def test_the_reporter_fetches_an_approved_pack_by_itself_and_records_a_failure(
 ):
     kit = make_kit(folder, tmp_path, managed=True)
     env = type(kit).auto_fetch.__globals__
+    monkeypatch.setitem(env, "WINDOWS", kit.windows)  # 묶음의 시험 환경과 맞춘다.
     mod = types.SimpleNamespace(**env)
     state = kit.install()
     kit.config.update(decide_url="https://gw.example.com", key="k")

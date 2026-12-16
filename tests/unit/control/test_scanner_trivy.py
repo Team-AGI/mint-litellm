@@ -1,7 +1,7 @@
 """소스 검사기(deploy/scanner/scan.py)의 순수 함수: Trivy 결과 정리와 소스 트리 지문."""
 
 import importlib.util
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, WindowsPath
 
 import pytest
 
@@ -133,9 +133,13 @@ def test_a_missing_guarddog_does_not_break_the_other_scans(tmp_path: Path, monke
 
 
 def test_guarddog_json_after_warning_lines_is_still_read(tmp_path: Path, monkeypatch):
-    fake = tmp_path / "guarddog"
-    fake.write_text("#!/bin/sh\necho 'Network error: 429'\necho '{\"results\": {}}'\n")
-    fake.chmod(0o755)
+    if isinstance(tmp_path, WindowsPath):
+        fake = tmp_path / "guarddog.cmd"
+        fake.write_text('@echo off\necho Network error: 429\necho {"results": {}}\n')
+    else:
+        fake = tmp_path / "guarddog"
+        fake.write_text("#!/bin/sh\necho 'Network error: 429'\necho '{\"results\": {}}'\n")
+        fake.chmod(0o755)
     monkeypatch.setattr(scan, "GUARDDOG", str(fake))
     assert scan.malware(tmp_path, {"kind": "git"})["status"] == "ok"
 
