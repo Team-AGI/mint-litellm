@@ -201,7 +201,8 @@ def endpoint_coverage(conn: psycopg.Connection, instance: str) -> dict[str, int]
     row = (
         fetchone(
             conn,
-            "SELECT count(*) FILTER (WHERE install_mode = 'managed') AS managed, count(*) AS total"
+            "SELECT count(*) FILTER (WHERE install_mode = 'managed'"
+            " AND verified_at IS NOT NULL AND policy_match) AS managed, count(*) AS total"
             " FROM mint.endpoint_installs WHERE instance_id = %s AND revoked_at IS NULL"
             " AND install_mode IN ('managed', 'user', 'removed')",
             (instance,),

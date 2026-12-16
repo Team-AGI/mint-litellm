@@ -118,7 +118,10 @@ def findings(
             wanted[f"{kind}:{row['key_alias']}"] = (
                 kind, "medium", {**who, "reason": row["update_error"]}
             )
-        if row["install_mode"] == "user":
+        if row["install_mode"] == "user" or (
+            row["install_mode"] == "managed"
+            and (not row.get("verified_at") or row.get("policy_match") is not True)
+        ):
             kind = AlertKind.ENDPOINT_UNMANAGED.value
             untrusted = {"hook_trust": "untrusted"} if row.get("hook_trust") == "untrusted" else {}
             wanted[f"{kind}:{row['key_alias']}"] = (kind, "medium", {**who, **untrusted})
@@ -195,6 +198,7 @@ def scan(
         conn,
         "SELECT user_id, key_alias, install_mode, mcp_servers, processes, autostart,"
         " outside_processes, hook_trust, update_error, reported_at, expires_at,"
+        " verified_at, policy_match,"
         " clock_timestamp() AS now"
         " FROM mint.endpoint_installs WHERE instance_id = %s AND revoked_at IS NULL"
         " AND install_mode IN ('managed', 'user', 'removed')",

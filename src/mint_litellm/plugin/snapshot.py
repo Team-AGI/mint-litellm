@@ -1334,6 +1334,7 @@ class PluginDatabase:
         scan_errors: Sequence[str] | None = None,
         offline_calls: Sequence[dict[str, Any]] | None = None,
         paused_ack: int | None = None,
+        install_failure: str | None = None,
     ) -> str:
         """설치 묶음에 발급한 키의 설치 상태 보고를 남기고 결과를 돌려준다.
 
@@ -1365,6 +1366,12 @@ class PluginDatabase:
                 kept_calls = merge_offline_calls(row[5], offline_calls)
                 await conn.execute(
                     "UPDATE mint.endpoint_installs SET install_mode = %s, kit_version = %s,"
+                    " install_failure = %s,"
+                    " verified_device = CASE WHEN %s AND kit_version = %s"
+                    " THEN verified_device END,"
+                    " verified_at = CASE WHEN %s AND kit_version = %s THEN verified_at END,"
+                    " policy_match = CASE WHEN %s AND kit_version = %s THEN policy_match END,"
+                    " device_challenge = CASE WHEN %s THEN device_challenge END,"
                     " claude_version = %s, mcp_servers = %s, processes = %s, autostart = %s,"
                     " local_mcp = %s, outside_processes = %s, hook_trust = %s,"
                     " update_error = %s, host = coalesce(%s, host), os = coalesce(%s, os),"
@@ -1377,7 +1384,10 @@ class PluginDatabase:
                     " reported_at = clock_timestamp(), expires_at = CASE WHEN %s"
                     " THEN clock_timestamp() + make_interval(days => ttl_days) ELSE expires_at END"
                     " WHERE instance_id = %s AND key_token = %s",
-                    (mode, kit_version, claude_version, Jsonb(list(mcp_servers)),
+                    (mode, kit_version, install_failure,
+                     mode == "managed", kit_version, mode == "managed", kit_version,
+                     mode == "managed", kit_version, mode == "managed",
+                     claude_version, Jsonb(list(mcp_servers)),
                      None if processes is None else Jsonb(list(processes)),
                      None if autostart is None else Jsonb(list(autostart)),
                      None if seen is None else Jsonb(list(seen)),
@@ -1418,6 +1428,59 @@ class PluginDatabase:
         ):
             await self.insert_event(event)
         return str(status)
+
+    async def install_failed(self, instance_id: str, key_token: str, reason: str) -> bool:
+        """설치 실패는 장치 활성화·제거·키 수명 연장을 일으키지 않는다."""
+
+        async def write(conn: Any) -> bool:
+            async with conn.transaction():
+                result = await conn.execute(
+                    "UPDATE mint.endpoint_installs SET install_failure = %s"
+                    " WHERE instance_id = %s AND key_token = %s AND revoked_at IS NULL"
+                    " AND (expires_at IS NULL OR expires_at > clock_timestamp())",
+                    (reason, instance_id, key_token),
+                )
+                return result.rowcount == 1
+
+        return await self._run(write)
+
+    async def install_receipt(
+        self, instance_id: str, key_token: str, version: str, receipt: Any, expected: str | None
+    ) -> str | None:
+        """같은 설치에 보낸 일회용 난수와 정책만 검증한다. 사용자 작업은 관리 증명을 못 한다."""
+        import secrets
+
+        from mint_litellm.endpoint import evidence
+
+        async def write(conn: Any) -> str | None:
+            async with conn.transaction():
+                cursor = await conn.execute(
+                    "SELECT device_challenge FROM mint.endpoint_installs"
+                    " WHERE instance_id = %s AND key_token = %s AND kit_version = %s"
+                    " AND install_mode = 'managed' AND revoked_at IS NULL"
+                    " AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR UPDATE",
+                    (instance_id, key_token, version),
+                )
+                row = await cursor.fetchone()
+                if not row:
+                    return None
+                challenge = row[0]
+                device = (
+                    evidence.verify(receipt, challenge, key_token, version)
+                    if receipt is not None else None
+                )
+                if device or not challenge:
+                    challenge = secrets.token_hex(32)
+                match = None if receipt is None or expected is None else receipt.policy == expected
+                await conn.execute(
+                    "UPDATE mint.endpoint_installs SET device_challenge = %s,"
+                    " verified_device = %s, verified_at = CASE WHEN %s THEN clock_timestamp() END,"
+                    " policy_match = %s WHERE instance_id = %s AND key_token = %s",
+                    (challenge, device, bool(device), match, instance_id, key_token),
+                )
+                return challenge
+
+        return await self._run(write)
 
     async def relay_credential(
         self, instance_id: str, key_token: str, user_id: str, install_key: str

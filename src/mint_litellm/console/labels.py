@@ -41,11 +41,21 @@ SENSITIVE_KIND = {
 }  # fmt: skip
 PACKAGE_ECOSYSTEM = {"npm": "npm", "pypi": "PyPI", "container": "컨테이너 이미지"}
 INSTALL = {
-    "managed": Status("관리형", "ok"),
+    "managed": Status("관리형 인증", "ok"),
+    "reported": Status("관리형 보고 · 인증 전", "wait"),
     "user": Status("관리되지 않음", "error"),
     "pending": Status("보고 전", "wait"),
     "removed": Status("제거됨", "off"),
     "revoked": Status("연결 해제", "block"),
+}
+INSTALL_FAILURE = {
+    "certificate": "인증서 확인 실패 · 서버 주소와 신뢰할 인증서를 확인하십시오.",
+    "permission": "쓰기 권한 부족 · 설치 폴더 권한과 파일 잠금을 확인하십시오.",
+    "policy": "정책 적용 실패 · 격리 도구와 관리 폴더 권한을 확인하십시오.",
+    "connection": "연결 실패 · 네트워크와 게이트웨이 주소를 확인하십시오.",
+    "credential": "설치 키 만료 또는 해제 · 내 단말에서 새 설치 명령을 받으십시오.",
+    "report": "설치 보고 실패 · 게이트웨이 상태를 확인한 뒤 다시 보고하십시오.",
+    "install": "설치 실패 · 설치 파일과 사용 가능한 디스크 공간을 확인하십시오.",
 }
 APP = {
     "active": Status("사용 중", "ok"),

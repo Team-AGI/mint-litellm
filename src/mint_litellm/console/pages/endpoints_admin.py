@@ -69,7 +69,9 @@ def classify(row: dict, now: datetime) -> str | None:
     if row["state"] == "user":
         return "unapplied"
     reported = row["reported_at"]
-    return "stale" if reported is None or now - reported > STALE else "applied"
+    if reported is None or now - reported > STALE:
+        return "stale"
+    return "applied" if row.get("verified_at") and row.get("policy_match") else "unapplied"
 
 
 def endpoint_view(rows: list[dict], mcp: list[dict], now: datetime) -> dict:

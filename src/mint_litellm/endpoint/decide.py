@@ -36,7 +36,7 @@ from pydantic import (
 )
 
 from mint_litellm.compat.litellm_1_106 import HookData
-from mint_litellm.endpoint import apps, intake_text, kit_sign
+from mint_litellm.endpoint import apps, evidence, intake_text, kit_sign
 from mint_litellm.endpoint.routes import (
     ACCESS_REQUEST_CANCEL_PATH,
     ACCESS_REQUESTS_PATH,
@@ -461,7 +461,9 @@ class ReportBody(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kit_version: str = Field(min_length=1, max_length=128)
-    action: Literal["installed", "removed"]
+    action: Literal["installed", "removed", "failed"]
+    receipt: evidence.Receipt | None = None
+    install_failure: evidence.InstallFailure | None = None
     mode: Literal["managed", "user", "none"]
     claude_version: str | None = Field(default=None, max_length=64)
     mcp_servers: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
@@ -505,6 +507,8 @@ class ReportBody(BaseModel):
 
     @model_validator(mode="after")
     def _mode_matches_action(self) -> ReportBody:
+        if self.action == "failed" and self.install_failure is None:
+            raise ValueError("missing failure category")
         if (self.action == "installed") == (self.mode == "none"):
             raise ValueError("mode does not match the action")
         return self
@@ -749,6 +753,12 @@ def make_router(
         body = await _body(request, ReportBody)
         who = principal_factory(auth, instance_id=runtime.config.instance_id)
         try:
+            if body.action == "failed":
+                if who.key_id is None or not await runtime.database.install_failed(
+                    runtime.config.instance_id, who.key_id, body.install_failure
+                ):
+                    raise HTTPException(status_code=404, detail="no such kit key")
+                return {"recorded": True}
             # 설치 묶음에 발급한 키(해제되지 않은 것)의 보고만 받는다.
             outcome = "unknown" if who.key_id is None else await runtime.database.report_install(
                 runtime.config.instance_id,
@@ -771,7 +781,10 @@ def make_router(
                 scan_errors=body.scan_errors,
                 offline_calls=_dump(body.offline_calls, json_mode=True),
                 paused_ack=body.paused_ack,
+                **({"install_failure": body.install_failure} if body.install_failure else {}),
             )
+        except HTTPException:
+            raise
         except Exception as exc:
             log.exception("install report could not be stored")
             raise HTTPException(status_code=503, detail="install store is not ready") from exc
@@ -871,6 +884,21 @@ def make_router(
                 )
             except Exception:
                 log.exception("revoke list could not be built")
+        if body.mode == "managed" and "receipt" in (body.capabilities or ()):
+            try:
+                policy = answer.get("offline_policy")
+                expected = (
+                    evidence.policy_hash(desired, policy)
+                    if desired is not None and policy is not None
+                    else None
+                )
+                challenge = await runtime.database.install_receipt(
+                    runtime.config.instance_id, who.key_id, body.kit_version, body.receipt, expected
+                )
+                if challenge:
+                    answer["device_challenge"] = challenge
+            except Exception:
+                log.warning("endpoint policy receipt could not be verified")
         return answer
 
     @router.post(OUTCOMES_PATH)

@@ -83,6 +83,10 @@ def fleet(world):
     add_install(world, "lost-1", "managed", ago="3 days")
     add_install(world, "free-1", "user")
     add_install(world, "gone-1", "managed", revoked=True)
+    world.query(
+        "UPDATE mint.endpoint_installs SET verified_at = reported_at, policy_match = true"
+        " WHERE install_mode = 'managed'"
+    )
     return world.session_client("admin")
 
 
@@ -348,3 +352,16 @@ def test_organization_menu_rename_and_membership_controls(world, admin):
     assert "영업부" in html and "worker" in html
     assert form_post(world, admin, "/orgs/unbind", **data).status_code == 303
     assert not world.query("SELECT id FROM mint.org_bindings")
+
+
+def test_a_self_report_alone_is_not_counted_as_applied_and_the_reason_is_localized(world):
+    add_install(world, "only-report", "managed")
+    world.query(
+        "UPDATE mint.endpoint_installs SET install_failure = 'certificate', policy_match = false"
+        " WHERE user_id = 'only-report'"
+    )
+    admin = world.session_client("admin")
+    page = admin.get("/endpoints?tab=installs&state=unapplied").text
+    assert "only-report" in page and "관리형 보고" in page
+    assert "정책 불일치" in page and "인증서 확인 실패" in page
+    assert "only-report" not in admin.get("/endpoints?tab=installs&state=applied").text

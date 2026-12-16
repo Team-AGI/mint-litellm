@@ -48,6 +48,7 @@ import re
 import shlex
 import shutil
 import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -314,10 +315,37 @@ def verify_update(
     return version, data, serial, known
 
 
+INSTALL_FAILURE = {
+    "certificate": "인증서 확인 실패. 게이트웨이 주소와 신뢰할 인증서를 확인하십시오.",
+    "permission": "설치 경로에 쓰기 권한이 없습니다. 계정 권한과 파일 잠금을 확인하십시오.",
+    "policy": "관리 정책을 적용하지 못했습니다. 격리 도구와 관리 폴더 권한을 확인하십시오.",
+    "connection": "게이트웨이에 연결할 수 없습니다. 네트워크와 서버 주소를 확인하십시오.",
+    "credential": "설치 키가 만료되었거나 해제되었습니다. 내 단말에서 새 설치 명령을 받으십시오.",
+    "report": "설치 보고를 저장하지 못했습니다. 게이트웨이 상태를 확인한 뒤 다시 보고하십시오.",
+    "install": "설치를 마치지 못했습니다. 설치 파일과 사용 가능한 디스크 공간을 확인하십시오.",
+}
+last_failure: str | None = None
+
+
+def failure_kind(exc: BaseException) -> str:
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, ssl.SSLError):
+        return "certificate"
+    if isinstance(reason, PermissionError):
+        return "permission"
+    if isinstance(exc, urllib.error.HTTPError):
+        return "credential" if exc.code in (401, 403, 404) else "report"
+    if isinstance(exc, (ConnectionError, TimeoutError, urllib.error.URLError)):
+        return "connection"
+    if isinstance(exc, SystemExit):
+        return "policy"
+    return "install"
+
+
 def post(url: str, key: str, payload: dict, ca_file: str | None) -> dict | None:
     """보고를 보내고 응답 본문(JSON 객체)을 돌려준다. 닿지 못했거나 거절되면 None."""
-    import ssl
-
+    global last_failure
+    last_failure = None
     last_http_error.clear()
     request = urllib.request.Request(
         url,
@@ -327,7 +355,11 @@ def post(url: str, key: str, payload: dict, ca_file: str | None) -> dict | None:
     )
     handlers: list = [urllib.request.ProxyHandler({})]  # 환경 프록시를 쓰지 않는다
     if url.startswith("https:"):
-        context = ssl.create_default_context(cafile=ca_file)
+        try:
+            context = ssl.create_default_context(cafile=ca_file)
+        except (OSError, ValueError):
+            last_failure = "certificate"
+            return None
         handlers.append(urllib.request.HTTPSHandler(context=context))
     try:
         with urllib.request.build_opener(*handlers).open(request, timeout=REPORT_TIMEOUT) as reply:
@@ -337,13 +369,20 @@ def post(url: str, key: str, payload: dict, ca_file: str | None) -> dict | None:
                 answer = json.loads(reply.read(MAX_REPLY))
             except ValueError:
                 answer = None
-            return answer if isinstance(answer, dict) else {"recorded": True}
+            if not isinstance(answer, dict) or answer.get("recorded") is not True:
+                last_failure = "report"
+                return None
+            return answer
     except urllib.error.HTTPError as error:
         last_http_error[:] = [error.code]
+        last_failure = failure_kind(error)
         if error.code in (401, 403):
             sys.stderr.write(KEY_REJECTED_TEXT + NL)
         return None
-    except OSError:
+    except OSError as error:
+        last_failure = failure_kind(error)
+        if last_failure == "install":
+            last_failure = "connection"
         return None
 
 
@@ -3791,6 +3830,102 @@ class Kit:
         items = state.get("pending_removed") or []
         return items if items and self.managed and os.access(self.programs, os.W_OK) else []
 
+    def device_key(self) -> bytes | None:
+        """조직이 별도로 배포한 관리자 전용 장치 자격. 사용자 키로 대신하지 않는다."""
+        if not self.managed or self.root is not None or self.dry_run:
+            return None
+        if self.windows:
+            if not (self.system_mode or is_admin()):
+                return None
+            path = Path(os.environ["ProgramData"]) / "Mint/device.key"
+            if not path.is_file() or windows_untrusted_reason(str(path)):
+                return None
+            listing = capture(["icacls", str(path)]).lower()
+            if not listing or any(group in listing for group in OPEN_GROUPS):
+                return None
+        else:
+            path = Path("/etc/mint/device.key")
+            if not self.root_owned() or not path.is_file() or untrusted_reason(str(path)):
+                return None
+            if path.stat().st_mode & 0o077:
+                return None
+        key = bytes.fromhex(read_trusted(path, not self.windows).decode().strip())
+        return key if len(key) == 32 else None
+
+    def policy_receipt(self, state: dict) -> dict | None:
+        """실제로 저장된 계약과 차단 정책을 읽는다. 보고 요청에 실린 사본은 쓰지 않는다."""
+        import hmac
+
+        try:
+            policy = json.loads(read_trusted(self.programs / POLICY_FILE, self.root_owned()))
+            controls = {k: policy[k] for k in ("halt", "blocked", "review")}
+            raw = read_trusted(self.programs / "contracts.json", self.root_owned())
+            controls["servers"] = {
+                n: contract_version(c) for n, c in json.loads(raw)["servers"].items()
+            }
+            digest = sha256_bytes(
+                json.dumps(controls, sort_keys=True, separators=(",", ":")).encode()
+            )
+            result = {"policy": digest}
+            challenge = state.get("device_challenge")
+            if not challenge:
+                return result
+            key = self.device_key()
+            if not key:
+                return result
+            for file in ("kit.json", "mint_kit.py", AGENT, "contracts.json"):
+                expected = state["files"][f"{self.logical_programs}/{file}"]
+                if sha256_bytes(read_trusted(self.programs / file, self.root_owned())) != expected:
+                    return None
+            for logical, expected in state["files"].items():
+                if logical.startswith(
+                    (
+                        self.claude_dir + "/",
+                        self.codex_dir + "/",
+                        self.cursor_dir + "/",
+                        self.grok_dir + "/",
+                    )
+                ):
+                    if (
+                        sha256_bytes(read_trusted(self.physical(logical), self.root_owned()))
+                        != expected
+                    ):
+                        return None
+            token = sha256_bytes(self.config["key"].encode())
+            message = f"mint-device-v1:{challenge}:{token}:{state['kit_version']}:{digest}"
+            result["device"] = sha256_bytes(key)
+            result["signature"] = hmac.digest(key, message.encode(), "sha256").hex()
+            return result
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def report_failure(self, reason: str) -> None:
+        """실패 분류만 보낸다. 파일 경로·키·예외 원문은 기록하지 않는다."""
+        if self.dry_run or not self.config.get("key"):
+            return
+        payload = {
+            "kit_version": self.config["kit_version"],
+            "action": "failed",
+            "mode": "none",
+            "install_failure": reason,
+        }
+        try:
+            self.post_report(payload)
+        except (OSError, ValueError):
+            pass
+
+    def post_report(self, payload: dict):
+        url = self.config["decide_url"].rstrip("/") + REPORT_PATH
+        ca_pem = self.config.get("ca_pem")
+        if not ca_pem:
+            return post(url, self.config["key"], payload, None)
+        with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as handle:
+            handle.write(ca_pem)
+        try:
+            return post(url, self.config["key"], payload, handle.name)
+        finally:
+            os.unlink(handle.name)
+
     def report(self, state: dict, action: str) -> bool:
         installed = action == "installed"
         pending = self.pending_removed(state) if installed else []
@@ -3812,6 +3947,14 @@ class Kit:
             payload["os"] = f"{platform.system()} {platform.release()}".strip()[:64] or None
             # "clients": 사용자 권한 보고기 — 연결 복구·신청 요청을 받아 처리할 수 있다
             payload["capabilities"] = ["inspect"] + ([] if self.system_mode else ["clients"])
+            if state.get("mode") == "managed" and (
+                self.root is not None or self.root_owned() or (self.windows and is_admin())
+            ):
+                payload["capabilities"].append("receipt")
+                if state.get("device_challenge") and (receipt := self.policy_receipt(state)):
+                    payload["receipt"] = receipt
+            if state.get("install_failure") in INSTALL_FAILURE:
+                payload["install_failure"] = state["install_failure"]
             if self.config.get("update_key"):
                 payload["kit_update"] = True  # 서명된 프로그램 갱신을 받을 수 있다
             if self.update_error:
@@ -3828,19 +3971,28 @@ class Kit:
             payload["hook_trust"] = trust
         if not self.config.get("key"):
             return False  # 키를 모르면 보고하지 않는다(설치·제거 자체는 그대로).
-        url = self.config["decide_url"].rstrip("/") + REPORT_PATH
-        ca_pem = self.config.get("ca_pem")
-        if not ca_pem:
-            answer = post(url, self.config["key"], payload, None)
-        else:
-            # 제거 뒤에는 설치한 인증서가 없으므로 묶음에 든 인증서를 임시 파일로 쓴다.
-            with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as handle:
-                handle.write(ca_pem)
-            try:
-                answer = post(url, self.config["key"], payload, handle.name)
-            finally:
-                os.unlink(handle.name)
+        try:
+            answer = self.post_report(payload)
+            if (
+                not answer
+                and 422 in last_http_error
+                and ("receipt" in payload or "install_failure" in payload)
+            ):
+                # 이전 서버가 새 선택 필드를 받지 못해도 설치 보고는 유지한다.
+                payload.pop("receipt", None)
+                payload.pop("install_failure", None)
+                answer = self.post_report(payload)
+        except (OSError, ValueError):
+            answer = None
         self.answer = answer if isinstance(answer, dict) else {}
+        challenge = self.answer.get("device_challenge")
+        if installed and os.access(self.programs, os.W_OK):
+            if answer and isinstance(challenge, str) and SHA256_HEX.fullmatch(challenge):
+                if state.get("device_challenge") != challenge:
+                    state["device_challenge"] = challenge
+                    self.save_state(state)
+            if answer and state.pop("install_failure", None):
+                self.save_state(state)
         if isinstance(answer, dict) and installed and not self.system_mode:
             # 검사 권한은 하네스 설정·desired와 따로 사용자 캐시에만 둔다(사라진 것은 지운다).
             self.run_as_user(lambda: save_inspections(self.home, self.answer.get("inspections")))
@@ -3848,8 +4000,10 @@ class Kit:
             self.run_as_user(lambda: mark_tool_lists_sent(self.home, payload["tool_lists"]))
         if answer and payload.get("offline_calls"):  # 보낸 장애 중 통과 기록은 비운다
             self.run_as_user(
-                lambda: (self.home / STATE_REL / (OFFLINE_FILE + ".sending")).unlink(
-                    missing_ok=True) or True
+                lambda: (
+                    (self.home / STATE_REL / (OFFLINE_FILE + ".sending")).unlink(missing_ok=True)
+                    or True
+                )
             )
         if answer and pending:
             state.pop("pending_removed", None)
@@ -3937,6 +4091,8 @@ class Kit:
     def check(self, state: dict) -> tuple[dict, list[str]]:
         """설치 상태 점검: 상태 파일 내용과 이 계정에서 보이는 문제 목록(비어 있으면 이상 없음)."""
         problems: list[str] = []
+        if state.get("install_failure") in INSTALL_FAILURE:
+            problems.append(INSTALL_FAILURE[state["install_failure"]])
         bwrap = shutil.which("bwrap")
         if state.get("mode") == "managed" and not self.windows and not self.config.get(
             "allow_unsandboxed"
@@ -8834,7 +8990,17 @@ def run_main(argv: list[str]) -> int:
             old_key = (kit.home / KEY_REL).read_text(encoding="utf-8").strip()
         except OSError:
             old_key = ""
-        state = kit.install()
+        try:
+            state = kit.install()
+        except (SystemExit, OSError, ValueError, subprocess.SubprocessError) as error:
+            if "--debug" in argv:
+                raise
+            reason = failure_kind(error)
+            print(INSTALL_FAILURE[reason], file=sys.stderr)
+            if isinstance(error, SystemExit) and isinstance(error.code, str):
+                print(error.code, file=sys.stderr)
+            kit.report_failure(reason)
+            return 1
         label = "관리형" if state["mode"] == "managed" else "사용자 수준(관리되지 않음)"
         if sandbox is not None:
             print(f"설치 예정: {label}. 쓰는 파일:")
@@ -8850,6 +9016,18 @@ def run_main(argv: list[str]) -> int:
             shutil.rmtree(sandbox, ignore_errors=True)
             return 0
         reported = kit.report(state, "installed")
+        if not reported:
+            reason = last_failure or "report"
+            state["install_failure"] = reason
+            kit.save_state(state)
+            print(INSTALL_FAILURE[reason], file=sys.stderr)
+            if reason not in ("credential", "certificate", "connection"):
+                kit.report_failure(reason)
+        elif state.get("device_challenge"):
+            policy = clean_offline_policy(kit.answer.get("offline_policy"))
+            if policy is not None:
+                save_offline_policy(kit.home, policy, time.time(), kit.programs)
+                kit.report(state, "installed")
         if reported:  # 주기 보고 전에도 `mint status`가 이 보고를 본다(보고 주기는 바꾸지 않는다)
             state["reported_at"] = time.time()
             write_atomic(kit.state_file, json.dumps(state, indent=1).encode(), 0o644)
