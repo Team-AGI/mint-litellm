@@ -3687,6 +3687,152 @@ def start_with_permit_retry(start, report, wait, sleep=time.sleep) -> None:
             sleep(wait)
 
 
+class RelayCredentials:
+    """설치 키와 전용 키를 분리한다. 인증이 거절되면 같은 설치의 현재 키만 다시 받는다."""
+
+    def __init__(self, folder: str, key_file: str) -> None:
+        with open(os.path.join(folder, "kit.json"), encoding="utf-8") as handle:
+            config = json.load(handle)
+        self.base = config["decide_url"].rstrip("/")
+        self.key_file = key_file
+        self.secret_file = os.path.join(os.path.dirname(key_file), "gateway.key")
+        self.lock = threading.Lock()
+        self.fresh: tuple[str, str] | None = None
+        context = ssl.create_default_context(cadata=config.get("ca_pem") or None)
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)
+        )
+
+    def request(self, path: str, key: str, body: bytes, headers: dict, timeout: int):
+        request = urllib.request.Request(
+            self.base + path,
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json", **headers},
+        )
+        # 자격을 다른 호스트나 경로로 전달하지 않는다.
+        request.add_unredirected_header("Authorization", "Bearer " + key)
+        return self.opener.open(request, timeout=timeout)
+
+    def key(self, refused: str | None = None) -> str:
+        import hmac
+
+        with self.lock:
+            with open(self.key_file, "rb") as handle:
+                install = handle.read(4096).strip()
+            if not install:
+                raise ValueError("missing install key")
+            token = hashlib.sha256(install).hexdigest()
+            if self.fresh and self.fresh[0] == token and self.fresh[1] != refused:
+                return self.fresh[1]
+            try:
+                with open(self.secret_file, "rb") as handle:
+                    tag, _, value = handle.read(8192).partition(b"\n")
+                mac = hmac.digest(install, b"mint-relay:" + value, "sha256")
+                if hmac.compare_digest(mac.hex().encode(), tag) and value.decode() != refused:
+                    return value.decode()
+            except OSError:
+                pass
+            with self.request("/mint/v1/endpoint/relay", install.decode(), b"{}", {}, 5) as res:
+                fresh = json.loads(res.read(8192)).get("key")
+            if not isinstance(fresh, str) or not fresh or fresh == refused:
+                raise ValueError("missing relay key")
+            self.fresh = token, fresh
+            return fresh
+
+
+def relay_responses(response):
+    """Streamable HTTP의 JSON 본문과 여러 줄로 나뉜 이벤트를 모두 읽는다."""
+    if response.headers.get("Content-Type", "").split(";")[0].strip() != "text/event-stream":
+        body = response.read()
+        if body.strip():
+            doc = json.loads(body)
+            yield from (doc if isinstance(doc, list) else [doc])
+        return
+    parts = []
+    for raw in response:
+        line = raw.rstrip(b"\r\n")
+        if line.startswith(b"data:"):
+            parts.append(line[5:].lstrip())
+        elif not line and parts:
+            yield json.loads(b"\n".join(parts))
+            parts.clear()
+    if parts:
+        yield json.loads(b"\n".join(parts))
+
+
+def relay_mcp(credentials: RelayCredentials, incoming, outgoing) -> None:
+    """하네스 한 연결의 세션과 협상 판본을 유지한다. 인증 거절 외에는 호출을 반복하지 않는다."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    headers = {"Accept": "application/json, text/event-stream"}
+    lock = threading.Lock()
+
+    def emit(doc):
+        with lock:
+            outgoing.write(json.dumps(doc, ensure_ascii=False).encode() + b"\n")
+            outgoing.flush()
+
+    def forward(message):
+        try:
+            key = credentials.key()
+            body = json.dumps(message).encode()
+            try:
+                response = credentials.request("/mcp", key, body, headers, 330)
+            except urllib.error.HTTPError as error:
+                error.close()
+                if error.code != 401:
+                    raise
+                response = credentials.request("/mcp", credentials.key(key), body, headers, 330)
+            with response:
+                initialize = message.get("method") == "initialize"
+                session = response.headers.get("Mcp-Session-Id")
+                if initialize and session:
+                    headers["Mcp-Session-Id"] = session
+                for doc in relay_responses(response):
+                    if initialize and isinstance(doc.get("result"), dict):
+                        protocol = doc["result"].get("protocolVersion")
+                        if isinstance(protocol, str):
+                            headers["MCP-Protocol-Version"] = protocol
+                    emit(doc)
+                    if "id" in message and doc.get("id") == message["id"] and "method" not in doc:
+                        return
+        except (OSError, http.client.HTTPException, ValueError, KeyError, AttributeError):
+            if "id" in message:
+                emit(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "error": {
+                            "code": -32000,
+                            "message": "게이트웨이 연결을 확인하고 다시 시도하십시오.",
+                        },
+                    }
+                )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for raw in incoming:
+            if not raw.strip():
+                continue
+            try:
+                message = json.loads(raw)
+                if not isinstance(message, dict):
+                    raise ValueError
+            except ValueError:
+                emit(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": -32700, "message": "MCP 요청 형식이 올바르지 않습니다."},
+                    }
+                )
+                continue
+            if message.get("method") in ("initialize", "notifications/initialized"):
+                forward(message)
+            else:
+                pool.submit(forward, message)
+
+
 def utf8_streams(*streams) -> None:
     """훅 입력·오류 출력을 UTF-8로 맞춘다. 하니스는 UTF-8로 주고받는데 Windows 파이프의 기본
     인코딩은 지역 코드 페이지라서, 그대로 두면 한국어 안내가 깨지고 한글 인자가 다르게 읽힌다."""
@@ -3705,7 +3851,8 @@ def _give_up(code: int, message: str) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
-    commands = ["pre", "post", "post-failure", "run", "serve", "notify", "reconcile", "netpolicy",
+    commands = ["relay", "pre", "post", "post-failure", "run", "serve", "notify", "reconcile",
+                "netpolicy",
                 "cursor-pre", "grok-pre"]
     parser.add_argument("command", choices=commands)
     parser.add_argument("--url")
@@ -3727,6 +3874,14 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     utf8_streams(sys.stdin, sys.stderr)
 
+    if args.command == "relay":
+        try:
+            credentials = RelayCredentials(KIT_DIR, os.path.expanduser("~/.config/mint/key"))
+            relay_mcp(credentials, sys.stdin.buffer, sys.stdout.buffer)
+        except (ValueError, KeyError, OSError):
+            sys.stderr.write("설치 상태를 확인하고 게이트웨이에 다시 연결하십시오.\n")
+            sys.exit(1)
+        return
     if args.command == "serve":
         serve_broker(
             os.path.join(os.path.expanduser(args.state_dir), BROKER_SOCKET), args.ca_file, args.idle

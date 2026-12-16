@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -49,6 +49,7 @@ from mint_litellm.endpoint.routes import (
     ME_PATH,
     OUTCOMES_PATH,
     PACKS_PATH,
+    RELAY_PATH,
     REPORT_PATH,
     RESULT_PATH,
 )
@@ -887,6 +888,25 @@ def make_router(
         except Exception as exc:
             raise HTTPException(status_code=503, detail="approval store is not ready") from exc
         return {"cursor": cursor, "items": items}
+
+    @router.post(RELAY_PATH)
+    async def relay_credential(request: Request, auth: Any = Depends(auth_dependency)):
+        """설치 키가 교체된 경우에도 해당 설치의 전용 자격만 돌려준다."""
+        runtime = ready()
+        who = _install_principal(principal_factory, auth, runtime)
+        scheme, _, raw = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not raw:
+            raise HTTPException(status_code=401, detail="missing kit key")
+        try:
+            key = await runtime.database.relay_credential(
+                runtime.config.instance_id, who.key_id, who.principal_id, raw
+            )
+        except Exception:
+            log.warning("relay credential unavailable")
+            raise HTTPException(status_code=503, detail="endpoint store is not ready") from None
+        if not key:
+            raise HTTPException(status_code=403, detail="no active relay credential")
+        return JSONResponse({"key": key}, headers={"Cache-Control": "no-store"})
 
     @router.get(ME_PATH)
     async def me(auth: Any = Depends(auth_dependency)) -> dict[str, Any]:

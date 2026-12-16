@@ -2,7 +2,7 @@
 
 키는 PC마다 하나다. 새 묶음은 같은 사람의 다른 PC 키를 지우지 않고, 같은 PC에 다시 설치하거나
 제거하면 설치 묶음이 그 PC의 옛 키로 제거를 알려 그 키만 해제된다.
-키 값은 묶음 안에만 있고 이 표에는 키의 해시와 별칭만 남는다.
+설치 키의 해시와 별칭을 보관하고 MCP 전용 자격은 설치 키로 암호화한다.
 """
 
 import hashlib
@@ -114,9 +114,10 @@ def issue_gateway_key(
 ) -> str:
     """방금 발급한 설치 묶음 키에 딸린 게이트웨이 MCP 전용 키를 만든다. 키 값을 돌려준다.
 
-    사용자에게 결속되고 MCP 경로만 부를 수 있다. 이 표에는 별칭만 남고, 같은 사용자의 다음 발급이나
-    해제 때 설치 묶음 키와 함께 지워진다.
+    사용자에게 결속되고 MCP 경로만 부를 수 있다. 설치 키로 암호화해 중계기가 갱신할 수 있다.
     """
+    from mint_litellm.endpoint import relay
+
     alias = MCP_ALIAS_PREFIX + secrets.token_hex(8)
     # 키가 LiteLLM에서 받는 서버 권한은 그 사용자에게 적용되는 MINT 승인뿐이다(승인이 바뀌면 작업이
     # 다시 맞춘다). 키 값을 아는 순간부터 같은 권한이어야 하므로 만들 때 함께 쓴다.
@@ -127,9 +128,16 @@ def issue_gateway_key(
     )
     conn.execute(
         "UPDATE mint.endpoint_installs SET mcp_key_alias = %s, mcp_key_token = %s"
-        " WHERE instance_id = %s AND key_token = %s",
-        (alias, hashlib.sha256(key.encode()).hexdigest(), instance_id,
-         hashlib.sha256(kit_key.encode()).hexdigest()),
+        ", mcp_key_sealed = %s WHERE instance_id = %s AND key_token = %s"
+        " AND user_id = %s AND revoked_at IS NULL",
+        (
+            alias,
+            hashlib.sha256(key.encode()).hexdigest(),
+            relay.seal(instance_id, kit_key, key),
+            instance_id,
+            hashlib.sha256(kit_key.encode()).hexdigest(),
+            user_id,
+        ),
     )
     return key
 

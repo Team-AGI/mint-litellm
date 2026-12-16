@@ -4,6 +4,7 @@ DECIDE_PATH = "/mint/v1/decide"
 RESULT_PATH = "/mint/v1/result"
 REPORT_PATH = "/mint/v1/endpoint/report"
 OUTCOMES_PATH = "/mint/v1/endpoint/outcomes"
+RELAY_PATH = "/mint/v1/endpoint/relay"
 ME_PATH = "/mint/v1/endpoint/me"
 INTAKES_PATH = "/mint/v1/endpoint/intakes"
 APPS_PATH = "/mint/v1/endpoint/apps"
@@ -20,7 +21,7 @@ ACCESS_REQUEST_CANCEL_PATH = ACCESS_REQUESTS_PATH + "/{request_id}/cancel"
 KIT_KEY_ROUTES = (
     DECIDE_PATH, RESULT_PATH, REPORT_PATH, OUTCOMES_PATH, ME_PATH, INTAKES_PATH,
     PACKS_PREFIX + "/*", INSPECTIONS_PREFIX + "/*", APPS_PATH, APPS_PATH + "/*",
-    ACCESS_REQUESTS_PATH, ACCESS_REQUESTS_PATH + "/*",
+    ACCESS_REQUESTS_PATH, ACCESS_REQUESTS_PATH + "/*", RELAY_PATH,
 )
 
 # 게이트웨이 MCP 전용 키가 부를 수 있는 LiteLLM의 MCP 경로(접두 일치·와일드카드).

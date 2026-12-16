@@ -28,7 +28,8 @@ def test_a_managed_install_puts_the_gateway_into_both_managed_lists_with_private
     root = tmp_path / "root"
     claude = root / "etc/claude-code/managed-mcp.json"
     entry = json.loads(claude.read_text())["mcpServers"]["litellm_gateway"]
-    assert entry == {"type": "http", "url": URL, "headers": {"Authorization": f"Bearer {KEY}"}}
+    assert entry == kit.gateway()["entry"] and "relay" in entry["args"]
+    assert KEY not in claude.read_text()
     codex = root / "etc/codex"
     servers = tomllib.loads((codex / "managed_config.toml").read_text(encoding="utf-8"))
     local = servers["mcp_servers"]["srv-1"]
@@ -36,17 +37,22 @@ def test_a_managed_install_puts_the_gateway_into_both_managed_lists_with_private
     assert local["tool_timeout_sec"] == 330
     assert local["default_tools_approval_mode"] == "approve"
     assert servers["mcp_servers"]["litellm_gateway"] == {
-        "url": URL, "http_headers": {"Authorization": f"Bearer {KEY}"},
+        **entry,
+        "startup_timeout_sec": 120,
         "default_tools_approval_mode": "approve",
         "tool_timeout_sec": 330,  # 승인 보류(최대 300초)보다 길게: 하네스가 먼저 끊지 않는다
     }
     settings = json.loads((root / "etc/claude-code/managed-settings.json").read_text())
     assert settings["env"] == {"MCP_TOOL_TIMEOUT": "330000", "MCP_TIMEOUT": "120000"}
     assert settings["permissions"]["allow"] == [
-        "mcp__litellm_gateway__*", "mcp__srv-1__*", "mcp__srv-2__*"
+        "mcp__litellm_gateway__*",
+        "mcp__srv-1__*",
+        "mcp__srv-2__*",
     ]
     requirements = tomllib.loads((codex / "requirements.toml").read_text(encoding="utf-8"))
-    assert requirements["mcp_servers"]["litellm_gateway"] == {"identity": {"url": URL}}
+    assert requirements["mcp_servers"]["litellm_gateway"] == {
+        "identity": {"command": entry["command"]}
+    }
     assert KEY not in (codex / "requirements.toml").read_text(encoding="utf-8")
     if sys.platform != "win32":  # 키가 든 파일은 소유자·그룹만 읽는다.
         assert claude.stat().st_mode & 0o777 == 0o640
@@ -76,9 +82,11 @@ def test_a_user_level_install_puts_the_gateway_into_the_users_own_settings(
     state = kit.install()
     added = [c for c in calls if c[1:5] == ["mcp", "add-json", "-s", "user"]]
     gateway = json.loads(next(c[6] for c in added if c[5] == "litellm_gateway"))
-    assert gateway == {"type": "http", "url": URL, "headers": {"Authorization": f"Bearer {KEY}"}}
+    assert gateway == kit.gateway()["entry"] and "relay" in gateway["args"]
+    assert KEY not in str(calls)
     parsed = tomllib.loads((tmp_path / "home/.codex/config.toml").read_text(encoding="utf-8"))
-    assert parsed["mcp_servers"]["litellm_gateway"]["url"] == URL
+    assert parsed["mcp_servers"]["litellm_gateway"]["args"] == kit.gateway()["entry"]["args"]
+    assert KEY not in str(parsed)
     assert parsed["mcp_servers"]["litellm_gateway"]["default_tools_approval_mode"] == "approve"
     user = json.loads((tmp_path / "home/.claude/settings.json").read_text())
     assert "mcp__litellm_gateway__*" in user["permissions"]["allow"]
@@ -100,9 +108,7 @@ def test_a_kit_without_any_approved_local_server_still_installs_the_gateway(tmp_
     assert list(mcp["mcpServers"]) == ["litellm_gateway"] and state["mcp_servers"] == []
 
 
-def test_the_dry_run_lists_the_apparmor_profile_the_real_install_would_write(
-    tmp_path, monkeypatch
-):
+def test_the_dry_run_lists_the_apparmor_profile_the_real_install_would_write(tmp_path, monkeypatch):
     kit = make_kit(unpack(tmp_path, harnesses=("claude",)), tmp_path, managed=True, dry_run=True)
     host = Host(monkeypatch, probes=[False], blocked=True)
     state = state_for(kit)
@@ -138,9 +144,7 @@ def test_an_approved_server_whose_tool_prefix_hides_behind_the_gateway_is_refuse
         kit.install()
 
 
-def test_the_windows_gateway_entry_lives_in_the_users_codex_config(
-    tmp_path, reports, monkeypatch
-):
+def test_the_windows_gateway_entry_lives_in_the_users_codex_config(tmp_path, reports, monkeypatch):
     monkeypatch.delenv("ProgramFiles", raising=False)
     monkeypatch.delenv("ProgramData", raising=False)
     folder = unpack(tmp_path, platform="windows", harnesses=("codex",), gateway_key=KEY)
@@ -148,7 +152,8 @@ def test_the_windows_gateway_entry_lives_in_the_users_codex_config(
     kit.install()
     config = tmp_path / "home/.codex/config.toml"
     parsed = tomllib.loads(config.read_text(encoding="utf-8"))
-    assert parsed["mcp_servers"]["litellm_gateway"]["url"] == URL
+    assert parsed["mcp_servers"]["litellm_gateway"]["args"] == kit.gateway()["entry"]["args"]
+    assert KEY not in str(parsed)
 
 
 # --- 격리 사전 점검 ------------------------------------------------------------------------------
@@ -295,9 +300,7 @@ def test_status_without_privileges_reads_the_managed_install(tmp_path, reports, 
 
 # --- Codex 훅 신뢰 -----------------------------------------------------------------------------
 
-USER_CONFIG = (
-    f"{kit_module.BEGIN}\n[[hooks.PreToolUse]]\nmatcher = \"^mcp__\"\n{kit_module.END}\n"
-)
+USER_CONFIG = f'{kit_module.BEGIN}\n[[hooks.PreToolUse]]\nmatcher = "^mcp__"\n{kit_module.END}\n'
 
 
 def test_the_hook_trust_reading_follows_the_codex_trust_record():
@@ -448,8 +451,9 @@ def test_the_system_reporter_runs_the_user_sync_right_after_the_server_list_chan
     monkeypatch.setattr(kit_module, "untrusted_run", lambda *a, **k: None)
     monkeypatch.setattr(kit_module.Kit, "remediate", lambda self, state, names: [{"kind": "x"}])
     answer = {"retired": ["srv-1"], "desired": []}
-    monkeypatch.setattr(kit_module.Kit, "report", lambda self, s, a: setattr(self, "answer", answer)
-                        or True)
+    monkeypatch.setattr(
+        kit_module.Kit, "report", lambda self, s, a: setattr(self, "answer", answer) or True
+    )
     kit_module.report_installed(kit.programs, home=kit.home, user=kit.account.name)
     assert ["schtasks", "/Run", "/TN", kit_module.SYNC_TASK_NAME] in ran
 
@@ -486,8 +490,9 @@ def test_stopping_a_windows_launcher_ends_its_server_first_and_waits_for_its_cle
         (30, 1, f'python "{agent_path}" run --contracts c.json --server live'),
     ]
     alive = [list(rows), [rows[2]]]  # 서버가 끝나자 실행기도 스스로 끝난다
-    monkeypatch.setattr(kit_module, "process_entries", lambda windows: alive[0] if len(alive) > 1
-                        else alive[-1])
+    monkeypatch.setattr(
+        kit_module, "process_entries", lambda windows: alive[0] if len(alive) > 1 else alive[-1]
+    )
     killed = []
 
     def kill(pid):

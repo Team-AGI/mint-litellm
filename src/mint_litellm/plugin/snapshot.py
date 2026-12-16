@@ -1405,6 +1405,31 @@ class PluginDatabase:
             await self.insert_event(event)
         return str(status)
 
+    async def relay_credential(
+        self, instance_id: str, key_token: str, user_id: str, install_key: str
+    ) -> str | None:
+        from hashlib import sha256 as digest
+
+        from mint_litellm.endpoint import relay
+
+        if digest(install_key.encode()).hexdigest() != key_token:
+            return None
+
+        async def read(conn: Any) -> Any:
+            cursor = await conn.execute(
+                "SELECT mcp_key_sealed, mcp_key_token FROM mint.endpoint_installs"
+                " WHERE instance_id = %s AND key_token = %s AND user_id = %s"
+                " AND paused_at IS NULL AND revoked_at IS NULL"
+                " AND install_mode IS DISTINCT FROM 'removed'"
+                " AND (expires_at IS NULL OR expires_at > clock_timestamp())"
+                " AND mcp_key_sealed IS NOT NULL AND mcp_key_token IS NOT NULL",
+                (instance_id, key_token, user_id),
+            )
+            return await cursor.fetchone()
+
+        row = await self._run(read)
+        return relay.recover(instance_id, install_key, bytes(row[0]), row[1]) if row else None
+
     async def endpoint_paused(self, instance_id: str, key_token: str) -> bool:
         """설치 키가 관리자에 의해 연결 중지 상태인가."""
 
