@@ -41,7 +41,7 @@ def test_a_node_repo_gets_an_npx_command_and_a_note():
 
 
 @pytest.mark.parametrize("files", [{}, api()])
-def test_unresolved_input_falls_back_to_manual_fields(files):
+def test_unresolved_input_retains_the_known_commit(files):
     got = local_intakes.resolve("https://github.com/o/ghidra-mcp", fake(files))
     assert got["command"] == "" and got["note"]
     assert got["commit"] == (SHA if files else "")
@@ -52,7 +52,7 @@ def test_a_network_failure_is_shown_and_does_not_block():
         raise OSError("down")
 
     got = local_intakes.resolve("https://github.com/o/ghidra-mcp", down)
-    assert got["commit"] == "" and "직접 입력" in got["note"]
+    assert got["commit"] == "" and "자동으로 다시 확인" in got["note"]
 
 
 def test_other_code_hosts_are_manual_only():

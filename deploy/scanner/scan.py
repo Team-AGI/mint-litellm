@@ -325,6 +325,11 @@ def handle(request: dict) -> dict:
         try:
             if request.get("kind") == "git":
                 _from_git(request, root)
+                if "subdirectory" in request:
+                    folder = _safe(str(request["subdirectory"]))
+                    if not folder or not folder.parts or not (root / folder).is_dir():
+                        raise ScanError("SOURCE_UNAVAILABLE")
+                    root = root / folder
             elif request.get("kind") == "npm":
                 _from_npm(request, target=root)
             elif request.get("kind") == "wheel":

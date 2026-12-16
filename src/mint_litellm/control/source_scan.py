@@ -232,13 +232,14 @@ def malware_outcome(result: dict | None, malicious: list[dict] | None) -> Outcom
 def scan_request(spec: dict | None, pack: tuple[str, dict] | None) -> dict | None:
     """검사기에 보낼 소스: git·npm 출처는 고정 커밋(npm은 없으면 tarball), PyPI 출처는 휠."""
     spec = spec or {}
+    folder = {"subdirectory": spec["subdirectory"]} if spec.get("subdirectory") else {}
     if spec.get("index") == "npm":
         if spec.get("git") and spec.get("commit"):
-            return {"kind": "git", "repo": spec["git"], "commit": spec["commit"]}
+            return {"kind": "git", "repo": spec["git"], "commit": spec["commit"], **folder}
         return {"kind": "npm", "name": spec.get("name"), "version": spec.get("version"),
                 "integrity": spec.get("integrity")}
-    if spec.get("index") == "git" and spec.get("git"):
-        return {"kind": "git", "repo": spec["git"], "commit": spec.get("version")}
+    if spec.get("index") in ("git", "repository") and spec.get("git") and spec.get("version"):
+        return {"kind": "git", "repo": spec["git"], "commit": spec["version"], **folder}
     if pack is None:
         return None
     own = _norm(str(spec.get("name", "")))
@@ -290,6 +291,7 @@ def tree_source(result: dict, request: dict | None) -> dict:
     licenses = (result.get("licenses") or {}).get("repository") or []
     out = {"tree_sha256": result.get("tree_sha256"),
            "repo": request.get("repo"), "commit": request.get("commit"),
+           "subdirectory": request.get("subdirectory"),
            "license": ", ".join(licenses[:5]) or None}
     return {k: v for k, v in out.items() if v}
 

@@ -532,6 +532,55 @@ def test_official_package_hosts_are_seeded_once_and_a_lift_is_respected(seeded):
                               if r["status"] == "active"]
 
 
+def test_two_repository_folders_retry_after_lookup_failure_and_keep_their_approval(
+    seeded, monkeypatch
+):
+    import json
+    from types import SimpleNamespace
+
+    from mint_litellm.control import intake_jobs as jobs
+    from mint_litellm.control.services import local_intakes
+
+    pages = {}
+    monkeypatch.setattr(local_intakes, "_fetch", pages.get)
+    monkeypatch.setattr(jobs.source_scan, "request_scan", lambda *a, **kw: {"status": "ok"})
+    monkeypatch.setattr(jobs.inspection, "inspect_pack", lambda *a: {"status": "error"})
+    built = set()
+
+    def build(spec, *args, **kwargs):
+        built.add(spec["subdirectory"])
+        return HEX, {"platform": {"python": "3.12"}, "entry": "example:main"}
+
+    monkeypatch.setattr(jobs.packs, "build_pack", build)
+    run = SimpleNamespace(conn=seeded.conn, instance_id=INSTANCE, checkpoint=lambda: None,
+                          policy_data=None, settings=None, litellm=None)
+    ids = {}
+    for folder in ("a", "b"):
+        url = f"https://github.com/o/r/tree/dev/packages/{folder}"
+        request = local_intakes.build_payload({"url": url, "purpose": "작업"})
+        identifier = submit(seeded, request)
+        ids[folder] = identifier
+        run.job = seeded.jobs("intake_run")[-1]
+        jobs.intake_run(run)
+        assert seeded.intake(identifier)["status"] == "indeterminate"
+        assert any(x["reason_code"] == "REPOSITORY_PENDING" for x in seeded.checks(identifier))
+        assert seeded.decide(str(identifier), "approve")["approval_pending"]
+    assert not built and not scope(seeded)
+    sha = "f" * 40
+    pages["https://api.github.com/repos/o/r/commits/dev"] = json.dumps({"sha": sha}).encode()
+    for folder, identifier in ids.items():
+        pages[f"https://raw.githubusercontent.com/o/r/{sha}/packages/{folder}/pyproject.toml"] = (
+            b'[project.scripts]\nexample = "example:main"'
+        )
+        run.job = next(j for j in seeded.jobs("intake_run")
+                       if j["target_ref"] == f"{identifier}/endpoint"
+                       and j["idempotency_key"].endswith(":2"))
+        jobs.intake_run(run)
+        assert seeded.intake(identifier)["decision"] == "approved"
+    assert built == {"packages/a", "packages/b"}
+    assert len({r[0] for r in scope(seeded)}) == 2
+
+
 def test_the_pack_retry_picks_up_a_pending_request_whose_pack_could_not_be_built(seeded):
     from types import SimpleNamespace
 

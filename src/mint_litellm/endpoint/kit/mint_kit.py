@@ -5288,6 +5288,18 @@ def remote_name(url: str) -> str:
     repo = repo_parts(url)
     if repo:
         base = repo[1]
+        tail = urllib.parse.urlsplit(url).path.strip("/").split("/")[2:]
+        if tail:
+            if tail[0] == "-":
+                tail = tail[1:]
+            if len(tail) < 2:
+                raise AddError("저장소 주소의 판본과 하위 경로를 확인하십시오")
+            path = tail[2:-1] if tail[0] == "blob" else tail[2:]
+            slug = "/".join(path) or urllib.parse.unquote(tail[1])
+            slug = re.sub(r"[^A-Za-z0-9_]+", "_", slug).strip("_")
+            base = re.sub(r"[^A-Za-z0-9_]+", "_", base).strip("_") or "mcp"
+            digest = hashlib.sha256(url.rstrip("/").encode()).hexdigest()
+            return f"{base}_{slug}"[:115] + "_" + digest[:12]
     else:
         labels = (urllib.parse.urlsplit(url).hostname or "server").split(".")
         while len(labels) > 2 and labels[0] in ("mcp", "www", "api"):
@@ -5359,10 +5371,23 @@ def run_add(
     mark_fast(home / STATE_REL, time.time())  # 승인이 곧 올 테니 보고기가 짧은 주기로 돈다
     try:
         server_id, url, tokens, env_names = resolve_target(args, home)
-        if url and repo_parts(url):  # 저장소 주소는 최신 커밋을 고정한 로컬 신청으로
+        if url and repo_parts(url):
+            parts = urllib.parse.urlsplit(url)
+            if (parts.scheme != "https" or parts.netloc.lower() not in CODE_HOSTS
+                    or len(url) > 2048 or any(c in url for c in "?#\\")
+                    or any(c.isspace() or ord(c) < 32 for c in url)):
+                raise AddError("저장소 주소를 확인하십시오")
             server_id = server_id or remote_name(url)
-            tokens, url = repo_command(url), None
-        spec = None if url else parse_command(tokens, home)
+            # 지정한 경로와 판은 서버가 원본 주소에서 읽는다. PC에서 루트로 대체하지 않는다.
+            spec = {"index": "repository", "source_url": url}
+            if len(parts.path.strip("/").split("/")) == 2:
+                try:
+                    spec = parse_command(repo_command(url), home)
+                except AddError:
+                    pass  # 서버가 접수한 뒤 다시 확인한다
+            url = None
+        else:
+            spec = None if url else parse_command(tokens, home)
         server_id = server_id or (remote_name(url) if url else spec["name"])
         if url:
             server_id = server_id.replace("-", "_")  # LiteLLM은 서버 이름에 하이픈을 받지 않는다
@@ -5388,7 +5413,7 @@ def run_add(
     else:
         env_names = sorted({*env_names, *plain})
         secrets = [n for n in env_names if SECRET_NAME.search(n)]
-        candidates = path_candidates(spec["argv"])
+        candidates = path_candidates(spec.get("argv", []))
         access = {p: "ro" for p in candidates}
         access.update({p: "ro" for p in args.ro or []})
         access.update({p: "rw" for p in args.rw or []})
@@ -5400,7 +5425,7 @@ def run_add(
             access.setdefault(path, "ro")
             out(f"읽기 폴더 안 링크가 가리키는 곳을 읽기로 더했습니다: {path}")
         hosts = list(args.host or []) or (
-            [] if args.network == "none" else inferred_hosts(spec["argv"], env_values))
+            [] if args.network == "none" else inferred_hosts(spec.get("argv", []), env_values))
         network = args.network or ("hosts" if hosts else None)
         if network == "hosts" and not hosts:
             out("접속을 일부 주소로 제한하려면 허용 호스트(--host)를 적어야 합니다")
@@ -5409,14 +5434,16 @@ def run_add(
         if grade is None:
             out(f"자료 등급은 {GRADE_CHOICES} 중 하나입니다")
             return 2
-        package = spec["name"] + (f"[{','.join(spec['extras'])}]" if spec["extras"] else "")
-        package = (f"{spec['git']}@{spec['version'][:12]}" if spec["index"] == "git"
-                   else f"{package}@{spec['version']}" if spec["index"] == "npm"
-                   else f"{package}=={spec['version']}")
+        if spec["index"] == "repository":
+            package, command = spec["source_url"], "접수 후 자동 확인"
+        else:
+            package = spec["name"] + (f"[{','.join(spec['extras'])}]" if spec["extras"] else "")
+            package = (f"{spec['git']}@{spec['version'][:12]}" if spec["index"] == "git"
+                       else f"{package}@{spec['version']}" if spec["index"] == "npm"
+                       else f"{package}=={spec['version']}")
+            command = " ".join([spec["command"], *spec["argv"]])
         rows = [
-            ("이름", server_id), ("패키지", package),
-            # 제출 전 확인이므로 명령·환경 변수는 자르지 않는다(긴 줄은 터미널이 줄바꿈한다)
-            ("명령", " ".join([spec["command"], *spec["argv"]])),
+            ("이름", server_id), ("패키지", package), ("명령", command),
             ("파일 접근", ", ".join(
                 f"{p} ({'쓰기' if m == 'rw' else '읽기'})" for p, m in access.items()) or "없음"),
             ("네트워크", "자동" if network is None

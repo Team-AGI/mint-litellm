@@ -12,6 +12,7 @@ from mint_litellm.control.errors import ControlError, conflict, not_found
 from mint_litellm.control.services import staff
 from mint_litellm.control.services.intakes import _validated_inputs
 from mint_litellm.types.canonical import canonical_text
+from mint_litellm.types.repository import CODE_HOSTS, Repository
 
 # 직원은 주소와 목적만 적는다. 나머지는 여기서 채운다(종료 준비 문구는 조직 기본값).
 DEFAULTS = {
@@ -21,10 +22,6 @@ DEFAULTS = {
     "revocation_record": "철회는 MINT 기록으로 남깁니다",
     "data_return_terms": "사용을 끝내면 서버에 남은 자료를 삭제합니다",
 }
-
-
-# 소스 저장소를 두는 곳. 이 호스트의 저장소 주소는 MCP 서버 주소가 아니다.
-CODE_HOSTS = ("github.com", "gitlab.com", "bitbucket.org", "codeberg.org")
 
 
 def repo_parts(url: str) -> tuple[str, str] | None:
@@ -59,7 +56,10 @@ def server_name(url: str) -> str:
     """
     repo = repo_parts(url)
     if repo:
-        base = repo[1]
+        try:
+            return Repository.parse(url).server_id()
+        except ValueError:
+            base = repo[1]
     else:
         try:
             labels = (urlsplit(url).hostname or "").split(".")

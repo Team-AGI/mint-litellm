@@ -934,7 +934,7 @@ def source_view(intake: dict, checks: list[dict], pack: dict | None, url: str | 
                 "value": "—" if waiting else value, "more": [] if waiting else more or [],
                 "link": link}
 
-    repo = src.get("repo") or ""
+    repo = (pack or {}).get("source_url") or src.get("repo") or ""
     owner = REPO_OWNER.search(repo)
     host = re.sub(r"^\w+://([^/:]+).*$", r"\1", url or "") if url else ""
     who = f"{owner[1]}/{owner[2]}" if owner else (repo or host or "—")
@@ -1315,7 +1315,9 @@ def repo_intake(request: Request, actor: Actor, form: dict):
                     "server_url": found.get("url") or form["server_url"]}
         except ControlError as error:
             return intake_new_page(request, actor, form, error=str(error), status=422)
-        return intake_new_page(request, actor, form)
+        if form["command"] or not form["url"].startswith("https://"):
+            return intake_new_page(request, actor, form)
+        form["pending"] = True
     target = {}
 
     def action():

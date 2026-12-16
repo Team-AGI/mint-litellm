@@ -17,3 +17,9 @@ def test_a_git_commit_still_uses_the_commit_field():
     page = render(repo="https://github.com/o/r", name="r", commit="a" * 40,
                   command="uvx --from git+https://github.com/o/r@" + "a" * 40 + " r")
     assert 'pattern="[0-9a-f]{40}"' in page
+
+
+def test_a_pending_repository_does_not_require_manual_fields():
+    page = render(url="https://github.com/o/r", name="r", command="", commit="")
+    assert "접수 후 자동으로 확인" in page
+    assert "required" not in page

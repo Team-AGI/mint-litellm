@@ -204,14 +204,16 @@ def test_a_repository_address_is_previewed_then_submitted_as_a_local_request(swo
     assert "ghidra_mcp" in client.get("/staff/intakes").text
 
 
-def test_an_unresolved_repository_shows_the_reason_and_manual_fields(sworld, monkeypatch):
+def test_an_unresolved_repository_is_submitted_without_manual_fields(sworld, monkeypatch):
     resolved(monkeypatch, commit="", command="", note="GitHub에 연결하지 못했습니다. 직접 입력")
     client = staff_tests.logged_in(sworld)
     page = client.post("/staff/intakes", data={
         "csrf": staff_tests.csrf(client), "request_id": str(uuid.uuid4()), "url": REPO,
         "purpose": "분석"})
-    assert page.status_code == 200 and "연결하지 못했습니다" in page.text
-    assert 'name="commit"' in page.text and 'name="command"' in page.text
+    assert page.status_code == 303, page.text
+    assert sworld.query("SELECT pack_spec ->> 'source_url', pack_spec ->> 'index'"
+                        " FROM mint.deployment_contracts") == [(REPO, "repository")]
+    assert sworld.query("SELECT count(*) FROM mint.jobs WHERE kind = 'intake_run'") == [(1,)]
 
 
 def test_a_wrong_command_returns_to_the_preview_with_the_reason(sworld, monkeypatch):

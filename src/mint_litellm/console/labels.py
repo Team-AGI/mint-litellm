@@ -350,6 +350,7 @@ CHECK_REASON = {
     "PACK_DIRECT_URL": "직접 주소 패키지는 허용되지 않음",
     "PACK_ENTRY_NOT_FOUND": "실행 진입점을 찾지 못함",
     "PACK_INDEX_NOT_ALLOWED": "패키지 저장소가 허용되지 않음",
+    "REPOSITORY_PENDING": "저장소의 실행 정보 확인 대기",
     "PACK_RESOLVE_FAILED": "패키지를 받지 못함",
     "PACK_SDIST_ONLY": "소스 배포본만 있어 묶을 수 없음",
     "PACK_TOO_LARGE": "묶음이 너무 큼",

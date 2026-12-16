@@ -317,6 +317,23 @@ class IntakeSpec(BaseModel):
         return self
 
 
+class RepositorySpec(BaseModel):
+    """PC에서 실행 정보를 확정하지 못한 저장소. 서버에서 판본과 실행 명령을 찾는다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    index: Literal["repository"]
+    source_url: str = Field(min_length=1, max_length=2048)
+
+    @field_validator("source_url")
+    @classmethod
+    def _repository(cls, value: str) -> str:
+        from mint_litellm.types.repository import Repository
+
+        Repository.parse(value)
+        return value
+
+
 class FileAccessItem(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -331,7 +348,7 @@ class IntakeBody(BaseModel):
 
     request_id: UUID
     server_id: str = Field(pattern=_NAME)
-    spec: IntakeSpec
+    spec: IntakeSpec | RepositorySpec
     file_access: list[FileAccessItem] = Field(default_factory=list, max_length=64)
     network: Literal["none", "hosts"] | None = None  # 지정하지 않으면 자동(막지 않음)
     allowed_hosts: list[Annotated[str, Field(min_length=1, max_length=253)]] = Field(

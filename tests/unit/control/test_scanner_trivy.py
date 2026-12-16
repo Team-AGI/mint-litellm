@@ -151,3 +151,19 @@ def test_guarddog_runs_while_the_other_scanners_run(monkeypatch):
     out = scan.handle({"kind": "git"})
     assert out["code"] == {"overlap": True}
     assert out["malware"] == {"status": "ok"} and out["deps"] == 1 and out["files"] == 1
+
+
+def test_all_scanners_are_confined_to_the_requested_subdirectory(monkeypatch):
+    def unpack(request, root):
+        (root / "a").mkdir()
+        (root / "a" / "server.py").write_text("a")
+        (root / "outside.py").write_text("b")
+
+    monkeypatch.setattr(scan, "_from_git", unpack)
+    for name in ("malware", "semgrep", "gitleaks", "_dependencies"):
+        monkeypatch.setattr(scan, name, lambda root, _: {"selected": root.name})
+    result = scan.handle({"kind": "git", "subdirectory": "a"})
+    assert result["files"] == 1 and result["selected"] == "a"
+    assert all(result[key]["selected"] == "a" for key in ("malware", "code", "secrets"))
+    for bad in ("../a", "/a", "missing"):
+        assert scan.handle({"kind": "git", "subdirectory": bad})["status"] == "error"
