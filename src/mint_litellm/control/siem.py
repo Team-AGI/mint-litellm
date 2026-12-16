@@ -20,6 +20,8 @@ import socket
 import ssl
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -38,7 +40,7 @@ from mint_litellm.types.events import EventKind, decoded_decision
 
 log = logging.getLogger("mint_litellm.siem")
 
-KINDS = ("syslog", "cef", "hec", "elastic", "otlp")
+KINDS = ("syslog", "cef", "hec", "elastic", "otlp", "ocsf")
 ALERT_KIND = "siem_forward_failing"
 BATCH = 100
 # 한 번의 작업 실행이 대상 하나에 쓰는 시간 상한(초)
@@ -186,6 +188,12 @@ def build_record(row: dict, instance: str) -> dict[str, Any]:
             if isinstance(value, str | int | bool):
                 name = _RENAME.get(key, key)
                 rec[name.replace("subtype_", "alert_") if is_alert else name] = value
+        if kind == EventKind.INTAKE_DECIDED.value and payload.get("decision") in (
+            "approved",
+            "exception",
+            "rejected",
+        ):
+            rec["decision"] = payload["decision"]
         if kind == EventKind.ALERT_OPENED.value:
             rec["severity"] = _ALERT_SEVERITY.get(str(payload.get("severity")), 5)
             rec["alert_label"] = labels.pick(labels.ALERT_KIND, payload.get("kind"))
@@ -376,6 +384,114 @@ def elastic_body(recs: list[dict], options: dict) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+# OCSF는 숫자가 클수록 심각하다. 원장의 심각도는 syslog 순서다.
+_OCSF_SEVERITY = {2: 5, 3: 4, 4: 3, 5: 2, 6: 1}
+_APPROVAL_EVENTS = {
+    EventKind.INTAKE_DECIDED.value,
+    EventKind.REAPPROVAL_REQUESTED.value,
+    EventKind.SERVER_APPROVED.value,
+    EventKind.CONTRACT_APPROVED.value,
+    EventKind.DEPLOYMENT_CONTRACT_APPROVED.value,
+}
+_FINDINGS = {
+    EventKind.ALERT_OPENED.value: (1, 1),  # 발생
+    EventKind.ALERT_ACKNOWLEDGED.value: (2, 2),  # 처리 중
+    EventKind.ALERT_RESOLVED.value: (3, 4),  # 해결
+}
+
+
+def ocsf_event(rec: dict) -> dict:
+    """가리기를 마친 한 건을 OCSF 1.4로 변환한다. 재전송해도 사건 식별자는 같다."""
+    kind = rec["kind"]
+    metadata = {
+        "version": "1.4.0",
+        "product": {"vendor_name": "MINT", "name": "MINT for LiteLLM", "version": __version__},
+        "uid": rec["event_id"],
+        "log_name": kind,
+    }
+    extra = {
+        key: rec[key]
+        for key in (
+            "instance",
+            "kind",
+            "seal_seq",
+            "server",
+            "org_id",
+            "mode",
+            "approval_id",
+            "call_approval_id",
+            "action",
+            "outcome",
+            "decision",
+            "reason_code",
+            "alert_kind",
+        )
+        if key in rec
+    }
+    policies = [p for p in rec.get("policy_ids", ()) if isinstance(p, str)]
+    if policies:
+        extra["policy_ids"] = policies
+    event = {
+        "metadata": metadata,
+        "time": int(datetime.fromisoformat(rec["time"]).timestamp() * 1000),
+        "severity_id": _OCSF_SEVERITY.get(rec["severity"], 0),
+        "message": rec["summary"],
+        "unmapped": extra,
+    }
+    who = rec.get("actor") or rec.get("principal_id")
+    if rec["category"] in ("decision", "call"):
+        who = rec.get("principal_id") or who
+    actor = {"user": {"uid": who}} if who else {"app_name": "MINT for LiteLLM"}
+    if rec["category"] == "alert":
+        cls = 2004
+        activity, status = _FINDINGS.get(kind, (99, 0))
+        event["finding_info"] = {
+            "uid": rec.get("entity_id", rec["event_id"]),
+            "title": rec.get("alert_label") or rec["label"],
+        }
+    elif rec["category"] == "approval" or kind in _APPROVAL_EVENTS:
+        cls, activity = 3004, 99
+        event["actor"] = actor
+        event["entity"] = {
+            "uid": rec.get("entity_id") or rec.get("approval_id") or rec["event_id"],
+            "type_id": 99,
+            "type": rec.get("entity", kind),
+        }
+        status = 1
+        if rec.get("decision") == "rejected" or kind in (
+            EventKind.CALL_APPROVAL_REJECTED.value,
+            EventKind.CALL_APPROVAL_CANCELLED.value,
+        ):
+            status = 2
+        elif kind.endswith(("_requested", "_held")):
+            status = 0
+    else:
+        cls = 6003
+        activity = 2 if kind == EventKind.DISCOVERY_EVALUATED.value else 99
+        event["actor"] = actor
+        event["src_endpoint"] = {"svc_name": "MINT for LiteLLM", "uid": rec["instance"]}
+        event["api"] = {"operation": rec.get("tool") or kind}
+        if rec.get("server"):
+            event["api"]["service"] = {"name": rec["server"]}
+        # 허용은 전송 전 판정이다. 도구 성공은 별도의 응답 사건에서만 알 수 있다.
+        status = {"success": 1, "tool_error": 2, "output_blocked": 2}.get(rec.get("outcome"), 0)
+        if kind in _DECISION and rec.get("action") in ("allow", "block"):
+            metadata["profiles"] = ["security_control"]
+            blocked = rec["action"] == "block"
+            event["action_id"] = 2 if blocked else 1
+            event["disposition_id"] = 2 if blocked else 1
+            if blocked:
+                status = 2
+    event.update(
+        category_uid=cls // 1000,
+        class_uid=cls,
+        activity_id=activity,
+        type_uid=cls * 100 + activity,
+        status_id=status,
+    )
+    return event
+
+
 _OTLP_NUMBER = {2: 21, 3: 17, 4: 13, 5: 10, 6: 9}
 _OTLP_TEXT = {21: "FATAL", 17: "ERROR", 13: "WARN", 10: "INFO2", 9: "INFO"}
 
@@ -525,13 +641,26 @@ def read_secret(
 
 def parse_endpoint(kind: str, endpoint: str) -> tuple[str, str, int | None, str]:
     """(scheme, host, port, path). 형식에 맞지 않으면 ``ControlError``."""
-    parts = urlsplit(endpoint)
+    try:
+        parts = urlsplit(endpoint)
+        port = parts.port
+    except ValueError:
+        raise ControlError("받는 주소와 포트를 확인하십시오.") from None
+    if kind == "ocsf" and (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.query
+        or parts.fragment
+        or port == 0
+    ):
+        raise ControlError("OCSF는 계정 정보, 쿼리, 조각 식별자가 없는 HTTPS 주소를 사용합니다.")
     syslog = kind in ("syslog", "cef")
     allowed = ("tls", "tcp", "udp") if syslog else ("http", "https")
     if parts.scheme not in allowed or not parts.hostname or parts.username or parts.password:
         shown = "tls://호스트:포트, tcp://…, udp://…" if syslog else "http(s)://호스트[:포트]/경로"
         raise ControlError(f"주소 형식이 올바르지 않습니다. {shown} 형식으로 적으십시오.")
-    port = parts.port or (DEFAULT_PORTS[parts.scheme] if syslog else None)
+    port = port or (DEFAULT_PORTS[parts.scheme] if syslog else None)
     return parts.scheme, parts.hostname, port, parts.path
 
 
@@ -615,19 +744,51 @@ def _send_http(target: dict, recs: list[dict], host: str, secret: str | None) ->
             raise SendError(f"elastic_item_{failed[0]['status']}")
 
 
-def deliver(target: dict, recs: list[dict], environ: dict[str, str] | None = None) -> None:
-    """한 묶음을 보낸다. 실패하면 ``SendError``(오류 코드)."""
-    host = socket.gethostname()
+def _send_ocsf(
+    target: dict, recs: list[dict], environ: dict[str, str] | None
+) -> Iterator[tuple[dict, int]]:
+    """대상 주소를 다시 확인한 뒤 한 연결에서 건별 수신 결과를 돌려준다."""
+    parse_endpoint("ocsf", target["endpoint"])
+    secret = read_secret(target["secret_ref"], environ, target)
+    headers = {"User-Agent": f"mint-litellm/{__version__}"}
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    ca = (target["options"] or {}).get("ca_file")
+    context = ssl.create_default_context(cafile=ca or None)
+    with httpx.Client(timeout=IO_SECONDS, follow_redirects=False, verify=context) as http:
+        for rec in recs:
+            headers["Idempotency-Key"] = rec["event_id"]
+            response = http.post(target["endpoint"], json=ocsf_event(rec), headers=headers)
+            if response.status_code // 100 != 2:
+                raise SendError(f"http_{response.status_code}")
+            yield rec, 1
+
+
+def _receipts(
+    target: dict, recs: list[dict], environ: dict[str, str] | None
+) -> Iterator[tuple[dict, int]]:
+    """수신 확인마다 마지막 사건과 건수를 돌려준다."""
     try:
+        if target["kind"] == "ocsf":
+            yield from _send_ocsf(target, recs, environ)
+            return
+        host = socket.gethostname()
         if target["kind"] in ("syslog", "cef"):
             _send_syslog(target, recs, host)
         else:
-            _send_http(
-                target, recs, host, read_secret(target["secret_ref"], environ, target))
+            _send_http(target, recs, host, read_secret(target["secret_ref"], environ, target))
+        if recs:
+            yield recs[-1], len(recs)
     except SendError:
         raise
     except Exception as error:
         raise SendError(error_code(error)) from None
+
+
+def deliver(target: dict, recs: list[dict], environ: dict[str, str] | None = None) -> None:
+    """시험 전송은 전달 위치를 갱신하지 않는다."""
+    for _ in _receipts(target, recs, environ):
+        pass
 
 
 # --- 작업 ---------------------------------------------------------------------------------------
@@ -720,12 +881,16 @@ def _forward(job: Any, t: dict, environ: dict[str, str] | None) -> None:
             return
         recs = [build_record(r, t["instance_id"]) for r in rows]
         try:
-            deliver(t, recs, environ)
+            with closing(_receipts(t, recs, environ)) as receipts:
+                for last, count in receipts:
+                    t["cursor_seq"] = last["seal_seq"]
+                    _delivered(conn, t, t["cursor_seq"], count)
+                    if time.monotonic() >= deadline:
+                        return
+                    job.checkpoint()
         except SendError as error:
-            _failed(conn, t, error.code, len(recs))
+            _failed(conn, t, error.code, 1 if t["kind"] == "ocsf" else len(recs))
             return
-        t["cursor_seq"] = rows[-1]["seal_seq"]
-        _delivered(conn, t, t["cursor_seq"], len(recs))
         if len(rows) < BATCH:
             return
 
@@ -793,6 +958,8 @@ def add(
     else:
         check_secret_ref(secret_ref)
     endpoint = normalize_endpoint(kind, endpoint)
+    if kind == "ocsf":
+        options = {k: v for k, v in options.items() if k == "ca_file"}
     try:
         conn.execute(
             "INSERT INTO mint.siem_targets (instance_id, name, kind, endpoint, secret_ref,"

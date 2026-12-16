@@ -559,6 +559,7 @@ TIME_ZONE = {
 SIEM_KIND = {
     "syslog": "syslog", "cef": "CEF(syslog)", "hec": "Splunk HEC", "elastic": "Elastic 벌크",
     "otlp": "OTLP 로그",
+    "ocsf": "OCSF 1.4 (HTTPS)",
 }
 
 # SIEM 전달 오류 코드
