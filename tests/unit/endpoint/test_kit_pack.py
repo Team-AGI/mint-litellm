@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from kit_loader import load
+from test_kit_install import kit_module as installed_kit
 from test_kit_install import make_kit
 
 kit_module = load("mint_kit")
@@ -25,6 +26,7 @@ LATER = "2999-01-01T00:00:00Z"
 def linux_packs(monkeypatch):
     """이 파일은 Linux 묶음 경로를 본다(Windows 경로는 test_kit_pack_windows)."""
     monkeypatch.setattr(kit_module, "WINDOWS", False)
+    monkeypatch.setattr(installed_kit, "WINDOWS", False)
     monkeypatch.setattr(agent, "WINDOWS", False)
 
 
@@ -534,15 +536,13 @@ def test_a_user_without_write_access_stages_the_download_for_the_admin_step(
     kit = make_kit(folder, tmp_path, managed=True)
     kit.programs.mkdir(parents=True, exist_ok=True)
     digest, data = served(pack_of(GOOD))
-    monkeypatch.setattr(kit_module.os, "access", lambda *a, **k: False)
-    assert (
-        kit_module.run_get(kit, FakeGateway(me=me_for(digest), packs=data), "s", out=lambda t: 0)
-        == 0
-    )
+    with monkeypatch.context() as permissions:
+        permissions.setattr(kit_module.os, "access", lambda *a, **k: False)
+        gateway = FakeGateway(me=me_for(digest), packs=data)
+        assert kit_module.run_get(kit, gateway, "s", out=lambda t: 0) == 0
     staged = kit.home / ".cache/mint/packs" / digest[:16]
     assert (staged / "manifest.json").is_file()
     assert not (kit.programs / "packs" / digest[:16]).exists()
-    monkeypatch.undo()
     contract = {"executable": sys.executable, "pack": {"sha256": digest}}
     assert (
         kit_module.pack_state("s", contract, kit.programs, kit.home / ".cache/mint/packs", {}, 0)
