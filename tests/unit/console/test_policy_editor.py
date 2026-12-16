@@ -87,9 +87,9 @@ def test_draft_rule_edit_and_delete_only_update_the_document(monkeypatch):
         stored.update(document)
 
     monkeypatch.setattr(editor, "_write", write)
-    editor.save_rule(ctx, 4, "", rule(server="wiki", outcome="Alert"))
+    editor.save_rule(ctx, 4, "", rule(server="catalog", outcome="Alert"))
     identifier = stored["rules"][0]["id"]
-    editor.save_rule(ctx, 4, identifier, rule(server="wiki", outcome="Block"))
+    editor.save_rule(ctx, 4, identifier, rule(server="catalog", outcome="Block"))
     assert stored["rules"][0]["id"] == identifier
     assert stored["rules"][0]["outcome"] == "Block"
     editor.delete_rule(ctx, 4, identifier)
@@ -232,8 +232,8 @@ def test_admin_applies_recovers_and_restores_the_live_policy(world, admin, tmp_p
     path = tmp_path / "mint.tar.gz"
     bundle.publish_bundle(path, bundle.prepare_bundle(ROOT, "initial", opa=OPA).archive)
     with socket.socket() as port:
-        port.bind(("127.0.0.1", 0))
-        addr = f"127.0.0.1:{port.getsockname()[1]}"
+        port.bind(("localhost", 0))
+        addr = f"localhost:{port.getsockname()[1]}"
     source = policy_versions.PolicySource(ROOT, OPA, path, f"http://{addr}", 8)
     process = subprocess.Popen(
         [OPA, "run", "--server", "--bundle", "--watch", "--addr", addr, str(path)],
