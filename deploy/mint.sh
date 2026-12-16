@@ -435,7 +435,7 @@ cmd_heal() {
 # MINT_AUTO_HEAL=0이면 등록하지 않고 있으면 지운다. 실패해도 기동은 계속한다.
 HEAL_ID="mint-heal-$(printf %s "$PWD" | cksum | cut -d' ' -f1)"
 HEAL_UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-heal_cron_strip() { { crontab -l 2>/dev/null < /dev/null || true; } | grep -vF "# $HEAL_ID" || true; }
+heal_cron_strip() { { crontab -l 2>/dev/null < /dev/null || true; } | grep -v "# $HEAL_ID$" || true; }
 write_unit() { # 내용이 다르면 쓰고 1을 낸다
     local file="$1" text="$2"
     printf '%b' "$text" | cmp -s - "$file" 2>/dev/null && return 0
@@ -443,18 +443,25 @@ write_unit() { # 내용이 다르면 쓰고 1을 낸다
     HEAL_CHANGED=1
 }
 register_heal() {
-    local want=1
     HEAL_CHANGED=0
-    [ "$(env_value MINT_AUTO_HEAL)" = "0" ] && want=0
-    if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1 < /dev/null; then
-        if [ "$want" -eq 0 ]; then
-            if [ -e "$HEAL_UNIT_DIR/$HEAL_ID.timer" ]; then
+    if [ "$(env_value MINT_AUTO_HEAL)" = "0" ]; then
+        # 설치 후 사용자 타이머의 사용 가능 여부가 바뀌어도 두 곳의 등록을 모두 정리한다.
+        if [ -e "$HEAL_UNIT_DIR/$HEAL_ID.timer" ] || [ -e "$HEAL_UNIT_DIR/$HEAL_ID.service" ]; then
+            if command -v systemctl >/dev/null 2>&1; then
                 systemctl --user disable --now "$HEAL_ID.timer" < /dev/null || true
-                rm -f "$HEAL_UNIT_DIR/$HEAL_ID.timer" "$HEAL_UNIT_DIR/$HEAL_ID.service"
+            fi
+            rm -f -- "$HEAL_UNIT_DIR/$HEAL_ID.timer" "$HEAL_UNIT_DIR/$HEAL_ID.service"
+            if command -v systemctl >/dev/null 2>&1; then
                 systemctl --user daemon-reload < /dev/null || true
             fi
-            return 0
         fi
+        local cron
+        if cron=$(crontab -l 2>/dev/null < /dev/null) && grep -q "# $HEAL_ID$" <<< "$cron"; then
+            grep -v "# $HEAL_ID$" <<< "$cron" | crontab - || true
+        fi
+        return 0
+    fi
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1 < /dev/null; then
         mkdir -p "$HEAL_UNIT_DIR"
         write_unit "$HEAL_UNIT_DIR/$HEAL_ID.service" "[Unit]\nDescription=MINT 키 거부 자동 복구\n\n[Service]\nType=oneshot\nWorkingDirectory=$PWD\nExecStart=/usr/bin/env bash $PWD/mint.sh heal\n"
         write_unit "$HEAL_UNIT_DIR/$HEAL_ID.timer" "[Unit]\nDescription=MINT 키 거부 자동 복구(10분마다)\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=10min\n\n[Install]\nWantedBy=timers.target\n"
@@ -467,12 +474,6 @@ register_heal() {
         return 0
     fi
     command -v crontab >/dev/null 2>&1 || return 0
-    if [ "$want" -eq 0 ]; then
-        if { crontab -l 2>/dev/null < /dev/null || true; } | grep -qF "# $HEAL_ID"; then
-            heal_cron_strip | crontab - || true
-        fi
-        return 0
-    fi
     { heal_cron_strip; echo "*/10 * * * * cd '$PWD' && ./mint.sh heal >/dev/null 2>>.heal.log < /dev/null # $HEAL_ID"; } \
         | crontab - || true
 }
@@ -671,7 +672,9 @@ cmd_backup() {
     local stamp
     ensure_backup_dir
     stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-    "${COMPOSE[@]}" run --rm --no-deps -T backup once "$stamp" < /dev/null
+    stamp="$("${COMPOSE[@]}" run --rm --no-deps -T backup once "$stamp" < /dev/null)"
+    [[ $stamp =~ ^[0-9]{8}T[0-9]{6}Z$ && -s "backups/$stamp/SHA256SUMS" ]] \
+        || fail "완료된 백업 폴더를 확인할 수 없습니다."
     BACKUP_DIR="backups/$stamp"
     echo "백업: $BACKUP_DIR (두 데이터베이스, 정책과 설정, 실행 묶음, 감사 내보내기, 미전송 기록, SHA256SUMS)"
     echo "이 백업에는 .env와 비밀 폴더($(env_value MINT_SECRETS_DIR))가 들어 있지 않습니다. 두 곳도 따로 안전하게 보관하십시오."

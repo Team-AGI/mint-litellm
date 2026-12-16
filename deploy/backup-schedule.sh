@@ -45,9 +45,18 @@ if [[ ${1:-} == once ]]; then
     fi
     chmod 750 "$dir"
     chmod 640 "$dir/mint.sql" "$dir/litellm.sql"
-    mv -T -- "$dir" "$root/$stamp"
-    trap - EXIT
-    exit 0
+    # 콘솔이 읽는 UTC 이름을 유지한다. 동시 게시도 기존 폴더를 덮지 않는다.
+    while :; do
+        if mv -nT -- "$dir" "$root/$stamp" && [[ ! -d $dir ]]; then
+            trap - EXIT
+            printf '%s\n' "$stamp"
+            exit 0
+        fi
+        # mv -n은 이름 충돌 때 성공을 반환하기도 한다. 다른 오류는 재시도하지 않는다.
+        [[ -e "$root/$stamp" || -L "$root/$stamp" ]] || exit 1
+        moment="${stamp:0:8} ${stamp:9:2}:${stamp:11:2}:${stamp:13:2}"
+        stamp=$(date -u -d "$moment UTC + 1 second" +%Y%m%dT%H%M%SZ)
+    done
 fi
 
 requested() {

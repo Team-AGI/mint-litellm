@@ -44,7 +44,8 @@ def run(tmp_path: Path, env_text: str, *args: str, docker_tail: str = "", extra_
     fake.write_text(
         '#!/bin/sh\necho "$@" >> "$FAKE_DOCKER_LOG"\n'
         'case "$*" in *" backup once "*) for stamp; do :; done\n'
-        'BACKUP_SOURCE="$PWD" BACKUP_DIR="$PWD/backups" bash backup-schedule.sh once "$stamp"'
+        'BACKUP_SOURCE="$PWD" BACKUP_DIR="$PWD/backups" bash backup-schedule.sh once '
+        '"${FAKE_BACKUP_STAMP:-$stamp}"'
         ' || exit 1;; *pg_dump*|*"--entrypoint cat"*) echo dump;; esac\n' + docker_tail,
         encoding="utf-8",
         newline="\n",
@@ -950,23 +951,43 @@ def test_upgrade_registers_one_systemd_user_timer_and_a_rerun_adds_no_second(tmp
 
 def test_without_systemd_a_single_crontab_line_is_kept_and_replaced(tmp_path):
     env = HEAL_ENV.format(s=tmp_path / "secrets")
-    for _ in range(2):
-        result, _, home = run(tmp_path, env, "upgrade", extra_env={"FAKE_NO_SYSTEMD": "1"})
+    stamp = "19991231T235959Z"
+    backups = tmp_path / "deploy/backups"
+    for expected in (stamp, "20000101T000000Z"):
+        result, _, home = run(
+            tmp_path, env, "upgrade",
+            extra_env={"FAKE_NO_SYSTEMD": "1", "FAKE_BACKUP_STAMP": stamp},
+        )
         assert result.returncode == 0, result.stderr
+        assert f"백업: backups/{expected}" in result.stdout
+        assert (backups / expected / "SHA256SUMS").is_file()
+        if expected == stamp:
+            (tmp_path / "deploy/policy-overrides/new.rego").write_bytes(b"policy")
+    assert not (backups / stamp / "state/policy-overrides/new.rego").exists()
+    assert (backups / expected / "state/policy-overrides/new.rego").read_bytes() == b"policy"
     lines = (home / "cron.txt").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1 and lines[0].startswith("*/10 * * * * ")
     assert "mint.sh heal" in lines[0]
 
 
-def test_auto_heal_off_registers_nothing_and_removes_what_exists(tmp_path):
+def test_auto_heal_off_registers_nothing_and_removes_what_exists(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_BACKUP_STAMP", "20000101T000000Z")
     env = HEAL_ENV.format(s=tmp_path / "secrets")
-    run(tmp_path, env, "upgrade")
-    run(tmp_path, env, "upgrade", extra_env={"FAKE_NO_SYSTEMD": "1"})
+    result, _, home = run(tmp_path, env, "upgrade")
+    assert result.returncode == 0, result.stderr
+    assert len(list((home / ".config/systemd/user").iterdir())) == 2
+    result, _, home = run(tmp_path, env, "upgrade", extra_env={"FAKE_NO_SYSTEMD": "1"})
+    assert result.returncode == 0, result.stderr
+    assert "mint.sh heal" in (home / "cron.txt").read_text(encoding="utf-8")
     off = env + "MINT_AUTO_HEAL=0\n"
-    _, _, home = run(tmp_path, off, "upgrade")
+    result, _, home = run(tmp_path, off, "upgrade")
+    assert result.returncode == 0, result.stderr
+    assert (home / "cron.txt").read_text(encoding="utf-8").strip() == ""
     assert list((home / ".config/systemd/user").iterdir()) == []
     assert "disable --now" in (tmp_path / "host.log").read_text(encoding="utf-8")
-    _, _, home = run(tmp_path, off, "upgrade", extra_env={"FAKE_NO_SYSTEMD": "1"})
+    result, _, home = run(tmp_path, off, "upgrade", extra_env={"FAKE_NO_SYSTEMD": "1"})
+    assert result.returncode == 0, result.stderr
+    assert len(list((tmp_path / "deploy/backups").glob("*/SHA256SUMS"))) == 4
     assert (home / "cron.txt").read_text(encoding="utf-8").strip() == ""
 
 
