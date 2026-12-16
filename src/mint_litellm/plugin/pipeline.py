@@ -438,7 +438,7 @@ def denial_and_approval(
         ordered.sort(key=lambda a: a.valid_from, reverse=True)
         return ApprovalSelection([], ordered[0])
     if not in_org:
-        if matched:
+        if matched or snapshot.org_restricted:
             return ApprovalSelection([StageResult.stop(Reason.ORG_BOUNDARY)], None)
         return ApprovalSelection([StageResult.finding(Reason.APPROVAL_ABSENT)], None)
     if any(a.status == "revoked" for a in in_org):

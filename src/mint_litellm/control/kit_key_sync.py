@@ -7,6 +7,7 @@
 
 import psycopg
 
+from mint_litellm.control import alerts
 from mint_litellm.control.db.connection import fetchall
 from mint_litellm.control.litellm_write import LiteLLMHttpError, LiteLLMSync
 from mint_litellm.control.sync_state import (
@@ -166,10 +167,8 @@ def sync_kit_keys(conn: psycopg.Connection, instance_id: str, client: LiteLLMSyn
             applicable_params(instance_id, row["user_id"], row["team_id"], token),
         )
         servers, tools = _within_team(client, row["team_id"], *fold_permission(approvals))
-        have_servers, have_tools = permission_of(current)
-        if sorted(have_servers) != sorted(servers) or {
-            k: sorted(v) for k, v in have_tools.items()
-        } != tools:
+        marker = f"sync_divergence:kit:{target_ref('key', token)}"
+        if not _matches(current, servers, tools):
             try:
                 client.update_key_permission(token, servers, tools)
             except LiteLLMHttpError as error:
@@ -178,10 +177,27 @@ def sync_kit_keys(conn: psycopg.Connection, instance_id: str, client: LiteLLMSyn
                     raise_target_missing(conn, instance_id, target_ref("key", token), "write")
                     continue
                 raise
+            if not _matches(client.get_key(token), servers, tools):
+                alerts.raise_alert(
+                    conn, instance_id, kind="sync_divergence", severity="high",
+                    dedup_key=marker,
+                    subject={"target": target_ref("key", token), "reason": "readback_mismatch"},
+                )
+                continue
             changed += 1
+        alerts.resolve(conn, instance_id, marker)
         if not row["app"]:
             _record_key_receipts(conn, instance_id, token, approvals, servers)
     return changed
+
+
+def _matches(record: dict | None, servers: list[str], tools: dict[str, list[str]]) -> bool:
+    if record is None:
+        return False
+    actual, by_server = permission_of(record)
+    return sorted(actual) == sorted(servers) and {
+        k: sorted(v) for k, v in by_server.items()
+    } == tools
 
 
 def _record_key_receipts(

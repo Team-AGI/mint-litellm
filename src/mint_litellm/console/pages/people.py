@@ -11,7 +11,7 @@ from mint_litellm.control import endpoint_apps, endpoint_kits
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import AdminCode, AdminError
 from mint_litellm.control.services import denials as denial_service
-from mint_litellm.control.services import orgs, reads
+from mint_litellm.control.services import org_matrix, orgs, reads
 from mint_litellm.control.services import root_controls as root
 from mint_litellm.types.identity import SubjectType
 
@@ -207,6 +207,7 @@ def org_page(request: Request, actor: Actor, error=None, status=200):
     context = {
         "orgs": groups, "bindings": bindings, "people": people, "active": active, "error": error,
         "names": {g["org_id"]: g["name"] for g in groups},
+        "matrix": org_matrix.read(actor.ctx),
     }
     return render(request, "orgs.html", context, actor=actor, status=status)
 
@@ -238,7 +239,30 @@ def bind_org(
 @router.post("/orgs/unbind")
 def unbind_org(
     request: Request, subject_type: SubjectType = Form(...), subject_id: str = Form(...),
-    actor: Actor = Depends(page_actor),
+    binding_id: str | None = Form(None), actor: Actor = Depends(page_actor),
 ):
-    return act(actor, lambda: orgs.unbind(actor.ctx, subject_type, subject_id),
+    return act(actor, lambda: orgs.unbind(actor.ctx, subject_type, subject_id, binding_id),
                "org_unbound", "/orgs", lambda **kw: org_page(request, actor, **kw))
+
+
+@router.post("/orgs/move")
+def move_org(
+    request: Request, org_id: str = Form(...), subject_type: SubjectType = Form(...),
+    subject_id: str = Form(...), binding_id: str = Form(...), actor: Actor = Depends(page_actor),
+):
+    return act(
+        actor, lambda: orgs.move(actor.ctx, org_id, subject_type, subject_id, binding_id),
+        "org_moved", "/orgs", lambda **kw: org_page(request, actor, **kw),
+    )
+
+
+@router.post("/orgs/matrix")
+def save_matrix(
+    request: Request, changes: list[str] = Form([]), actor: Actor = Depends(page_actor),
+):
+    return act(
+        actor, lambda: org_matrix.apply(
+            actor.ctx, [org_matrix.Change.model_validate_json(c) for c in changes if c]
+        ),
+        "org_saved", "/orgs", lambda **kw: org_page(request, actor, **kw),
+    )

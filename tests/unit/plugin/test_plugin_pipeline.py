@@ -254,6 +254,33 @@ class TestStateStage:
         assert outcome.snapshot.principal.org_id == "org2"
         assert code(outcome) == "MINT-ORG-BOUNDARY"
 
+    def test_same_session_loses_the_old_organization_even_in_observe_mode(self, tmp_path):
+        snap = snapshot(
+            approvals=(approval(scope_type="org", scope_id="org1"),),
+            settings=SettingsRow(mode=Mode.OBSERVE), org_restricted=True,
+        )
+        h = harness(tmp_path, snap, cfg=config(tmp_path, mode_ceiling=Mode.OBSERVE))
+        assert decide(h).allowed
+        h.snapshots.snap = replace(
+            snap, bindings={(SubjectType.USER, "u1"): "org2"}, approvals=(),
+            org_status={"org2": OrgStatus.ACTIVE},
+        )
+        assert code(decide(h)) == "MINT-ORG-BOUNDARY"
+        h.snapshots.snap = replace(
+            h.snapshots.snap, approvals=(approval(org_id="org2", scope_type="user", scope_id="u1"),)
+        )
+        assert decide(h).allowed
+
+    def test_org_suspension_takes_precedence_over_personal_rights_until_lifted(self, tmp_path):
+        snap = snapshot(approvals=(approval(scope_type="user", scope_id="u1"),))
+        h = harness(tmp_path, snap)
+        assert decide(h).allowed
+        pause = denial(scope_type="org", scope_id="org1", org_id="org1")
+        h.snapshots.snap = replace(snap, denials=(pause,))
+        assert code(decide(h)) == "MINT-DENIED"
+        h.snapshots.snap = snap
+        assert decide(h).allowed
+
     def test_only_out_of_organization_approvals_is_a_boundary_stop(self, tmp_path):
         snap = snapshot(approvals=(approval(org_id="org2"),))
         assert code(decide(harness(tmp_path, snap))) == "MINT-ORG-BOUNDARY"

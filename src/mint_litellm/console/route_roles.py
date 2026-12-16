@@ -64,6 +64,8 @@ ROUTE_ROLES: dict[str, str] = {
     "/orgs": ADMIN,
     "/orgs/rename": ADMIN,
     "/orgs/bind": ADMIN,
+    "/orgs/move": ADMIN,
+    "/orgs/matrix": ADMIN,
     "/orgs/unbind": ADMIN,
     "/orgs/{org_id}/close": ADMIN,
     "/org-suggestions/rule": ADMIN,

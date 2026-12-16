@@ -249,7 +249,7 @@ def sync_target(ctx: JobContext) -> None:
     if current is None:
         _target_missing(ctx, ref, "read")
         return
-    desired = desired_for_target(conn, inst, kind, target_id)
+    desired = desired_for_target(conn, inst, kind, target_id, current)
     rows = load_rows(conn, inst, kind, target_id)
     before = permission_of(current)
     plan = make_plan(*before, desired, rows)
@@ -315,7 +315,7 @@ def _unwithdrawn(
     current = _read(client, kind, target_id)
     if current is None:
         return [], []
-    if server_id in desired_for_target(ctx.conn, ctx.instance_id, kind, target_id).servers:
+    if server_id in desired_for_target(ctx.conn, ctx.instance_id, kind, target_id, current).servers:
         return [], []
     managed = [
         r["item"]
@@ -1108,7 +1108,7 @@ def _reconcile_target(
         if known.get("via") != "read":
             return  # 쓰기 404로 확인된 대상: 새 승인이 동기화를 등록할 때까지 다시 맞추지 않는다
         resolve_alert(conn, inst, missing_key(ref))  # 다시 나타났다
-    desired = desired_for_target(conn, inst, kind, target_id)
+    desired = desired_for_target(conn, inst, kind, target_id, current)
     rows = load_rows(conn, inst, kind, target_id)
     servers, tools = permission_of(current)
     _flag_unapproved(conn, inst, ref, current, servers, desired, rows)

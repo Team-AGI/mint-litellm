@@ -3,8 +3,8 @@
 import re
 
 from mint_litellm.control.context import Context
-from mint_litellm.control.db.connection import fetchone
-from mint_litellm.control.errors import ControlError, not_found
+from mint_litellm.control.db.connection import fetchall, fetchone
+from mint_litellm.control.errors import ControlError, conflict, not_found
 from mint_litellm.types.events import EventKind
 from mint_litellm.types.identity import SubjectType
 from mint_litellm.types.ids import new_uuid7
@@ -40,6 +40,9 @@ def add(ctx: Context, org_id: str, name: str) -> None:
 
 
 def close(ctx: Context, org_id: str) -> None:
+    from mint_litellm.control import org_access
+
+    org_access.lock_groups(ctx)
     row = fetchone(
         ctx.conn,
         "UPDATE mint.orgs SET status = 'closed' WHERE instance_id = %s AND org_id = %s"
@@ -49,6 +52,8 @@ def close(ctx: Context, org_id: str) -> None:
     if row is None:
         raise not_found(f"활성 상태의 조직 {org_id}이(가) 없습니다.")
     ctx.emit(EventKind.ORG_CLOSED, org_id, row["state_version"], {"org_id": org_id})
+    org_access.cancel_calls(ctx, org_id)
+    org_access.resync(ctx)
 
 
 def require_active(ctx: Context, org_id: str) -> None:
@@ -64,6 +69,9 @@ def require_active(ctx: Context, org_id: str) -> None:
 
 
 def bind(ctx: Context, org_id: str, subject_type: SubjectType, subject_id: str) -> None:
+    from mint_litellm.control import org_access
+
+    org_access.lock_groups(ctx)
     if not 1 <= len(subject_id.strip()) <= 256:
         raise ControlError("연결할 사용자 또는 팀 식별자를 확인하십시오.")
     require_active(ctx, org_id)
@@ -78,6 +86,19 @@ def bind(ctx: Context, org_id: str, subject_type: SubjectType, subject_id: str) 
             f"{subject_type.value} {subject_id}은(는) 이미 조직 "
             f"{existing['org_id']}에 묶여 있습니다."
         )
+    if subject_type == SubjectType.USER:
+        # 팀·기본 조직을 따르던 사용자의 첫 명시적 연결도 이전 소속을 벗어나는 이동이다.
+        for previous in fetchall(
+            ctx.conn,
+            "SELECT org_id FROM mint.call_approvals WHERE instance_id = %(iid)s"
+            " AND principal_type = 'user' AND principal_id = %(user)s AND org_id <> %(org)s"
+            " AND status IN ('pending', 'approved')"
+            " UNION SELECT org_id FROM mint.self_confirmations WHERE instance_id = %(iid)s"
+            " AND principal_id = %(user)s AND org_id <> %(org)s"
+            " AND status IN ('pending', 'confirmed')",
+            {"iid": ctx.instance_id, "user": subject_id, "org": org_id},
+        ):
+            org_access.cancel_calls(ctx, previous["org_id"], user=subject_id)
     binding_id = new_uuid7()
     row = fetchone(
         ctx.conn,
@@ -91,14 +112,43 @@ def bind(ctx: Context, org_id: str, subject_type: SubjectType, subject_id: str) 
         row["state_version"],
         {"org_id": org_id, "subject_type": subject_type.value, "subject_id": subject_id},
     )
+    org_access.resync(ctx)
 
 
-def unbind(ctx: Context, subject_type: SubjectType, subject_id: str) -> None:
+def move(
+    ctx: Context, org_id: str, subject_type: SubjectType, subject_id: str, binding_id: str
+) -> None:
+    from mint_litellm.control import org_access
+
+    org_access.lock_groups(ctx)
+    require_active(ctx, org_id)
+    row = fetchone(
+        ctx.conn,
+        "SELECT org_id FROM mint.org_bindings WHERE instance_id = %s AND subject_type = %s"
+        " AND subject_id = %s AND id::text = %s FOR UPDATE",
+        (ctx.instance_id, subject_type.value, subject_id, binding_id),
+    )
+    if row is None:
+        raise conflict("조직 연결이 바뀌었습니다. 새로고침하십시오.")
+    if row["org_id"] == org_id:
+        return
+    # 바인딩은 변경할 수 없으므로 한 트랜잭션에서 해제와 생성을 모두 기록한다.
+    unbind(ctx, subject_type, subject_id)
+    bind(ctx, org_id, subject_type, subject_id)
+
+
+def unbind(
+    ctx: Context, subject_type: SubjectType, subject_id: str, binding_id: str | None = None
+) -> None:
+    from mint_litellm.control import org_access
+
+    org_access.lock_groups(ctx)
     row = fetchone(
         ctx.conn,
         "DELETE FROM mint.org_bindings WHERE instance_id = %s AND subject_type = %s"
-        " AND subject_id = %s RETURNING id, org_id, state_version",
-        (ctx.instance_id, subject_type.value, subject_id),
+        " AND subject_id = %s AND (%s::text IS NULL OR id::text = %s)"
+        " RETURNING id, org_id, state_version",
+        (ctx.instance_id, subject_type.value, subject_id, binding_id, binding_id),
     )
     if row is None:
         raise not_found(f"{subject_type.value} {subject_id}의 조직 바인딩이 없습니다.")
@@ -109,3 +159,10 @@ def unbind(ctx: Context, subject_type: SubjectType, subject_id: str) -> None:
         row["state_version"] + 1,
         {"org_id": row["org_id"], "subject_type": subject_type.value, "subject_id": subject_id},
     )
+    org_access.cancel_calls(
+        ctx,
+        row["org_id"],
+        user=subject_id if subject_type == SubjectType.USER else None,
+        team=subject_id if subject_type == SubjectType.TEAM else None,
+    )
+    org_access.resync(ctx)

@@ -118,14 +118,19 @@ def blocking_denials(conn: psycopg.Connection, instance_id: str, req: dict) -> l
     teams = [str(t) for t in (req.get("team_ids") or [])]
     return fetchall(
         conn,
-        "SELECT id, scope_type, scope_id, server_id, tools, reason, state_version"
+        "WITH member AS (SELECT mint.subject_org(%s, team_id, %s) AS org_id"
+        " FROM unnest(%s::text[]) AS team_id)"
+        " SELECT id, scope_type, scope_id, server_id, tools, reason, state_version"
         " FROM mint.denials WHERE instance_id = %s AND lifted_at IS NULL"
         " AND (server_id IS NULL OR server_id = %s)"
         " AND (tools IS NULL OR %s::text IS NULL OR %s::text = ANY(tools))"
         " AND ((scope_type = 'user' AND scope_id = %s)"
-        " OR (scope_type = 'team' AND scope_id = ANY(%s)) OR scope_type IN ('org', 'server'))"
+        " OR (scope_type = 'team' AND scope_id = ANY(%s)) OR scope_type = 'server'"
+        " OR (scope_type = 'org' AND scope_id IN (SELECT org_id FROM member)))"
+        " AND (org_id IS NULL OR org_id IN (SELECT org_id FROM member))"
         " ORDER BY scope_type, id",
         (
+            instance_id, req["requested_by"], teams or [None],
             instance_id,
             req["server_id"],
             req.get("tool"),
@@ -241,8 +246,9 @@ def resolve_grant(
         ctx.conn,
         "SELECT id, state_version FROM mint.usage_relations"
         " WHERE instance_id = %s AND server_id = %s AND status = 'active'"
+        " AND org_id = mint.subject_org(instance_id, team_id, %s)"
         " ORDER BY id DESC LIMIT 1",
-        (ctx.instance_id, row["server_id"]),
+        (ctx.instance_id, row["server_id"], row["requested_by"]),
     )
     if relation is None:
         raise conflict("이 서버에는 이용 관계가 없습니다. 먼저 도입 신청을 승인하십시오.")

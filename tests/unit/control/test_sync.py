@@ -1408,3 +1408,28 @@ def test_org_projection_keeps_direct_team_permissions_through_revocation(admin, 
     approvals_domain.revoke(make_ctx(admin), approval, "회수", False)
     drain(worker)
     assert fake.permission("team", "shared") == (["external"], {"external": ["keep"]})
+
+
+def test_suspending_under_a_direct_grant_preserves_a_team_owners_rights(admin, fake, worker):
+    from mint_litellm.control.services import denials
+
+    add_server(admin, status="approved")
+    fake.add_server("srv-1")
+    fake.add_team("shared", servers=["external"], tools={"external": ["keep"]})
+    admin.execute(
+        "INSERT INTO mint.org_bindings(id,instance_id,org_id,subject_type,subject_id,created_by)"
+        " VALUES (gen_random_uuid(),%s,'acme','team','shared','root')", (INSTANCE,)
+    )
+    add_approval(admin, "team", "shared", tools=("*",))
+    add_approval(admin, "org", "acme", tools=("*",))
+    enqueue(admin, "kit_key_sync", "all")
+    drain(worker)
+    granted = (["external", "srv-1"], {"external": ["keep"]})
+    assert fake.permission("team", "shared") == granted
+    denial = denials.deny(make_ctx(admin), scope_type="org", scope_id="acme", server_id="srv-1",
+                          tools=None, reason="점검", org_id="acme")
+    drain(worker)
+    assert fake.permission("team", "shared") == (["external"], {"external": ["keep"]})
+    denials.lift(make_ctx(admin), denial)
+    drain(worker)
+    assert fake.permission("team", "shared") == granted

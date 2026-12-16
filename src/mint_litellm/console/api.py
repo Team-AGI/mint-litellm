@@ -33,7 +33,7 @@ from mint_litellm.control.errors import (
 )
 from mint_litellm.control.operators import separation_enforced
 from mint_litellm.control.services import allowlists as allowlist_service
-from mint_litellm.control.services import approval_metrics, metrics, reads
+from mint_litellm.control.services import approval_metrics, metrics, org_matrix, reads
 from mint_litellm.control.services import approvals as approval_service
 from mint_litellm.control.services import call_approval_rules as call_approval_rule_service
 from mint_litellm.control.services import call_approvals as call_approval_service
@@ -208,6 +208,10 @@ class CloseOrgBody(Versioned):
 class BindingBody(BaseModel):
     subject_type: SubjectType
     subject_id: str
+
+
+class MoveBindingBody(BindingBody):
+    binding_id: str
 
 
 class RelationBody(BaseModel):
@@ -647,6 +651,22 @@ def add_org(body: OrgBody, actor: Actor = Depends(api_actor)):
 def close_org(org_id: str, body: CloseOrgBody, actor: Actor = Depends(api_actor)):
     confirm(org_id, body.confirm_name, "조직")
     org_service.close(actor.ctx, org_id, expected_version=body.state_version)
+    return done(actor, id=org_id)
+
+
+@router.get("/orgs/matrix")
+def read_org_matrix(actor: Actor = Depends(api_actor)):
+    return {"items": public(org_matrix.read(actor.ctx))}
+
+
+@router.post("/orgs/matrix")
+def apply_org_matrix(body: list[org_matrix.Change], actor: Actor = Depends(api_actor)):
+    return done(actor, changed=org_matrix.apply(actor.ctx, body))
+
+
+@router.post("/orgs/{org_id}/bindings/move")
+def move_binding(org_id: str, body: MoveBindingBody, actor: Actor = Depends(api_actor)):
+    org_service.move(actor.ctx, org_id, body.subject_type, body.subject_id, body.binding_id)
     return done(actor, id=org_id)
 
 

@@ -317,12 +317,14 @@ def blocked_servers(sctx: StaffContext) -> dict[str, bool]:
         sctx.control,
         "SELECT server_id, bool_and(scope_type = 'user' AND created_by = %(user)s) AS mine"
         " FROM mint.denials WHERE instance_id = %(iid)s AND lifted_at IS NULL AND tools IS NULL"
+        " AND (org_id IS NULL OR org_id = ANY(%(orgs)s))"
         " AND server_id IS NOT NULL AND ((scope_type = 'user' AND scope_id = %(user)s)"
+        "   OR (scope_type = 'org' AND scope_id = ANY(%(orgs)s))"
         "   OR (scope_type = 'team' AND scope_id = ANY(%(teams)s))"
         "   OR (scope_type = 'key' AND scope_id = %(key)s) OR scope_type = 'server')"
         " GROUP BY server_id",
         {"user": sctx.user_id, "iid": sctx.instance_id, "teams": list(sctx.team_ids),
-         "key": sctx.key_token},
+         "orgs": sorted(_member_orgs(sctx, sctx.team_ids)), "key": sctx.key_token},
     )
     return {r["server_id"]: r["mine"] for r in rows}
 
@@ -332,6 +334,7 @@ def lapsed_servers(sctx: StaffContext) -> set[str]:
     rows = fetchall(
         sctx.control,
         "SELECT a.server_id FROM mint.approvals a WHERE a.instance_id = %(iid)s"
+        " AND a.org_id = ANY(%(orgs)s)"
         " AND ((a.scope_type = 'user' AND a.scope_id = %(user)s)"
         "   OR (a.scope_type = 'team' AND a.scope_id = ANY(%(teams)s))"
         "   OR (a.scope_type = 'org' AND a.scope_id = ANY(%(orgs)s))"

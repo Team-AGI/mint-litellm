@@ -186,6 +186,9 @@ button > span[aria-hidden="true"] { margin-right: 4px; }
 td button, td .btn { white-space: nowrap; }
 td.num, th.num { text-align: right; }
 td.nowrap { white-space: nowrap; }
+.org-matrix { max-width: 100%; overflow-x: auto; }
+.org-matrix td { min-width: 13rem; }
+.org-matrix select { width: 100%; margin-top: var(--s1); }
 table.compact th, table.compact td { height: var(--row-h-compact); }
 tr:hover td { background: var(--bg-subtle); }
 table.clickable tbody tr { cursor: pointer; }

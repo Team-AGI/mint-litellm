@@ -20,8 +20,8 @@ def lock_groups(ctx: Context) -> None:
 
 def target(ctx: Context, row: dict, scope_type: str, scope_id: str | None) -> dict:
     """신청 원본은 유지하고 승인과 이용 관계에만 지정한 조직을 쓴다."""
+    lock_groups(ctx)
     if scope_type == "all":
-        lock_groups(ctx)
         first = fetchone(
             ctx.conn,
             "SELECT org_id FROM mint.orgs WHERE instance_id = %s AND status = 'active'"
@@ -138,3 +138,77 @@ def inherit(ctx: Context, org_id: str) -> None:
         (ctx.instance_id,),
     ):
         grant(ctx, org_id, source)
+
+
+def resync(ctx: Context) -> None:
+    """설치·앱 키 및 기존의 키·팀 승인 모두 최신 소속에서 다시 계산한다."""
+    if not fetchone(
+        ctx.conn,
+        "SELECT 1 FROM mint.approvals WHERE instance_id = %s"
+        " AND status IN ('active', 'pending') LIMIT 1",
+        (ctx.instance_id,),
+    ):
+        return
+    enqueue_job(ctx, "kit_key_sync", "all")
+    for row in fetchall(
+        ctx.conn,
+        "SELECT DISTINCT scope_type, scope_id FROM mint.approvals WHERE instance_id = %s"
+        " AND scope_type IN ('key', 'team') AND status IN ('active', 'pending')"
+        " ORDER BY scope_type, scope_id",
+        (ctx.instance_id,),
+    ):
+        enqueue_job(ctx, "sync_target", f"{row['scope_type']}:{row['scope_id']}")
+
+
+def cancel_calls(
+    ctx: Context,
+    org_id: str,
+    *,
+    server_id: str | None = None,
+    user: str | None = None,
+    team: str | None = None,
+) -> None:
+    """이전 조직에서 아직 보내지 않은 호출과 유효한 단기 허가를 회수한다."""
+    # 조직 차단 자체가 회수 근거다. 승인 담당자의 거부도 본인 취소와 같은 결과가 된다.
+    where = """
+        WHERE instance_id = %(iid)s AND org_id = %(org)s
+          AND (%(server)s::text IS NULL OR server_id = %(server)s)
+          AND (%(user)s::text IS NULL OR principal_id = %(user)s)
+          AND (%(team)s::text IS NULL OR (
+            principal_id IN (
+              SELECT user_id FROM mint.directory_users WHERE instance_id = %(iid)s
+                AND team_ids ? %(team)s AND gone_at IS NULL
+              UNION SELECT user_id FROM mint.endpoint_installs WHERE instance_id = %(iid)s
+                AND team_id = %(team)s AND revoked_at IS NULL
+              UNION SELECT user_id FROM mint.endpoint_apps WHERE instance_id = %(iid)s
+                AND team_id = %(team)s AND revoked_at IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM mint.org_bindings b WHERE b.instance_id = %(iid)s
+                AND b.subject_type = 'user' AND b.subject_id = c.principal_id)))
+    """
+    args = {"iid": ctx.instance_id, "org": org_id, "server": server_id, "team": team, "user": user}
+    calls = fetchall(
+        ctx.conn,
+        "UPDATE mint.call_approvals c SET status = 'cancelled', decided_at = clock_timestamp(),"
+        " decision_reason = '조직 권한 회수'" + where + " AND status IN ('pending','approved')"
+        " AND (%(user)s::text IS NULL AND %(team)s::text IS NULL OR principal_type = 'user')"
+        " AND coalesce(valid_until,expires_at) > clock_timestamp()"
+        " RETURNING id, state_version, server_id, tool, principal_id, principal_type",
+        args,
+    )
+    confirmations = fetchall(
+        ctx.conn,
+        "UPDATE mint.self_confirmations c SET status = 'cancelled'"
+        + where
+        + " AND status IN ('pending','confirmed') AND expires_at > clock_timestamp()"
+        " RETURNING id, state_version, server_id, tool, principal_id, 'user' AS principal_type,"
+        " 'confirmation' AS kind",
+        args,
+    )
+    for row in [*calls, *confirmations]:
+        call_id = str(row.pop("id"))
+        ctx.emit(
+            EventKind.CALL_APPROVAL_CANCELLED,
+            call_id,
+            row.pop("state_version"),
+            {"call_approval_id": call_id, **row},
+        )

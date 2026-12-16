@@ -849,6 +849,8 @@ NOTICES = {
     "org_added": "조직을 생성했습니다.",
     "org_renamed": "조직 이름을 변경했습니다.",
     "org_bound": "조직에 연결했습니다.",
+    "org_moved": "조직을 이동했습니다.",
+    "org_saved": "조직별 사용 범위를 저장했습니다.",
     "org_unbound": "조직 연결을 해제했습니다.",
     "org_closed": "조직을 닫았습니다.",
     "org_suggestion_applied": "조직 연결 제안을 적용했습니다.",

@@ -1045,3 +1045,41 @@ def test_deferred_block_can_be_retargeted_only_to_a_reported_tool(seeded):
     assert not world.call(lambda ctx: svc.denials.mismatches(ctx, intake_id, "pyg"))
     assert rows(world, "approvals") == [approval]
     assert [d["tools"] for d in rows(world, "denials") if not d["lifted_at"]] == [["actual"]]
+
+
+def test_local_org_movement_and_suspension_revoke_scope_without_reissuing_key(seeded):
+    from mint_litellm.control.services import denials, orgs
+    from mint_litellm.types.identity import SubjectType
+
+    world = seeded
+    approved_local(world, scope_type="org", scope_id="acme")
+    world.call(lambda ctx: orgs.add(ctx, "beta", "다른 조직"))
+    world.call(lambda ctx: orgs.bind(ctx, "acme", SubjectType.TEAM, TEAM))
+    world.call(lambda ctx: orgs.bind(ctx, "acme", SubjectType.USER, USER))
+    assert [r[0] for r in scope(world)] == ["pyg"]
+    from mint_litellm.control.approvals import call_request
+
+    def pending(ctx):
+        return call_request(
+            ctx, org_id="acme", principal_type="user", principal_id=USER, server_id="pyg",
+            tool="decompile", args_fp="a" * 64, fp_key_version=1, policy_version_id=None,
+            expires_in_minutes=10, requested_by=USER,
+        )
+
+    call_id = world.call(pending)
+    binding = world.conn.execute(
+        "SELECT id FROM mint.org_bindings WHERE subject_id=%s", (USER,)
+    ).fetchone()[0]
+    world.call(lambda ctx: orgs.move(ctx, "beta", SubjectType.USER, USER, str(binding)))
+    assert world.conn.execute(
+        "SELECT status FROM mint.call_approvals WHERE id=%s", (call_id,),
+    ).fetchone() == ("cancelled",)
+    assert scope(world) == []
+    pause = world.call(lambda ctx: denials.deny(
+        ctx, scope_type="org", scope_id="acme", server_id="pyg", tools=None,
+        reason="임시 중지", org_id=None,
+    ))
+    world.call(lambda ctx: orgs.unbind(ctx, SubjectType.USER, USER))
+    assert scope(world) == []
+    world.call(lambda ctx: denials.lift(ctx, pause))
+    assert [r[0] for r in scope(world)] == ["pyg"]

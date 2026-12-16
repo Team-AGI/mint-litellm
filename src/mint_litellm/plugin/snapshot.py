@@ -56,8 +56,9 @@ b AS (
 o AS (
     SELECT org_id, status FROM mint.orgs
     WHERE instance_id = %(iid)s
-      AND org_id IN (SELECT org_id FROM b UNION
-                     SELECT default_org_id FROM s WHERE default_org_id IS NOT NULL)
+      AND org_id = coalesce((SELECT org_id FROM b WHERE subject_type = 'user'),
+                            (SELECT org_id FROM b WHERE subject_type = 'team'),
+                            (SELECT default_org_id FROM s))
 ),
 ap AS (
     SELECT * FROM mint.approvals
@@ -71,6 +72,9 @@ SELECT jsonb_build_object(
     'now', now(),
     'epoch', (SELECT epoch FROM mint.state_epoch WHERE instance_id = %(iid)s),
     'settings', (SELECT to_jsonb(s) FROM s),
+    'org_restricted', EXISTS (
+        SELECT 1 FROM mint.approvals WHERE instance_id = %(iid)s AND server_id = %(server_id)s
+          AND scope_type = 'org' AND status <> 'pending'),
     'bindings', (SELECT coalesce(jsonb_agg(to_jsonb(b)), '[]'::jsonb) FROM b),
     'orgs', (SELECT coalesce(jsonb_agg(to_jsonb(o)), '[]'::jsonb) FROM o),
     'server', (SELECT to_jsonb(srv) FROM srv),
@@ -125,10 +129,12 @@ SELECT jsonb_build_object(
     'relations', (
         SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) FROM mint.usage_relations r
         WHERE r.instance_id = %(iid)s AND r.id IN (SELECT relation_id FROM ap)
+          AND r.org_id IN (SELECT org_id FROM o)
     ),
     'negative_relation', EXISTS (
         SELECT 1 FROM mint.usage_relations r
         WHERE r.instance_id = %(iid)s AND r.server_id = %(server_id)s
+          AND r.org_id IN (SELECT org_id FROM o)
           AND r.status IN ('terminating', 'terminated')
           AND r.id IN (SELECT a.relation_id FROM mint.approvals a
               WHERE a.instance_id = %(iid)s AND a.server_id = %(server_id)s
@@ -316,9 +322,15 @@ def consume_sql(consume: ConsumeRequest) -> str:
     ) + target
 
 
-NEGATIVE_STATE_SQL = """
+NEGATIVE_STATE_SQL = "WITH" + _EFFECTIVE_TEAM_CTE + """
+member AS (
+    SELECT mint.subject_org(%(iid)s, (SELECT team_id FROM eff), %(user_id)s) AS org_id
+)
 SELECT
-    coalesce((SELECT status = 'revoked' FROM mint.approvals
+    (%(org_id)s::text IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM mint.orgs o WHERE o.instance_id = %(iid)s AND o.status = 'active'
+          AND o.org_id = %(org_id)s AND o.org_id = (SELECT org_id FROM member)))
+ OR coalesce((SELECT status = 'revoked' FROM mint.approvals
               WHERE instance_id = %(iid)s AND id = %(approval_id)s), false)
  OR coalesce((SELECT status IN ('terminating', 'terminated') FROM mint.usage_relations
               WHERE instance_id = %(iid)s AND id = %(relation_id)s), false)
@@ -333,7 +345,7 @@ SELECT
           AND (d.org_id IS NULL OR d.org_id = %(org_id)s)
           AND ((d.scope_type = 'key' AND d.scope_id = %(key_id)s)
             OR (d.scope_type = 'user' AND d.scope_id = %(user_id)s)
-            OR (d.scope_type = 'team' AND d.scope_id = %(team_id)s)
+            OR (d.scope_type = 'team' AND d.scope_id = (SELECT team_id FROM eff))
             OR (d.scope_type = 'org' AND d.scope_id = %(org_id)s)
             OR (d.scope_type = 'server' AND d.scope_id = %(server_id)s)))
 """
@@ -588,6 +600,7 @@ class Snapshot:
     tool_contracts: tuple[ToolContractRow, ...] = ()
     provisional: ProvisionalRow | None = None
     negative_relation: bool = False
+    org_restricted: bool = False
     self_confirmations: tuple[ConfirmationRow, ...] = ()
     # (값, 조직 또는 None, 만료 시각). DB 조회 장애 중에도 허용 목적지의 만료를 검사한다.
     egress_targets: tuple[tuple[str, str | None, datetime], ...] = ()
@@ -610,6 +623,7 @@ def parse_snapshot(doc: Mapping[str, Any]) -> Snapshot:
     basis = doc.get("deployment_basis") or {}
     return Snapshot(
         now=_time(doc["now"]),
+        org_restricted=doc.get("org_restricted", False),
         epoch=doc.get("epoch"),
         settings=None
         if settings is None
@@ -1582,7 +1596,7 @@ class PluginDatabase:
             whole = [r[0] for r in await cur.fetchall()]
             cur = await conn.execute(  # 이 사람의 승인이 묶인 이용 관계가 끝났다
                 "SELECT DISTINCT server_id FROM mint.approvals WHERE instance_id = %(iid)s"
-                " AND status <> 'pending' AND relation_id IN (SELECT id FROM"
+                " AND org_id = %(org)s AND status <> 'pending' AND relation_id IN (SELECT id FROM"
                 " mint.usage_relations WHERE instance_id = %(iid)s"
                 " AND status IN ('terminating', 'terminated'))" + scope + ") LIMIT 2048",
                 args,
@@ -1672,8 +1686,9 @@ class PluginDatabase:
             async with conn.cursor(row_factory=dict_row) as rows:
                 await rows.execute(
                     kit_key_sync.APPLICABLE_SQL,
-                    kit_key_sync.applicable_params(instance_id, install[0], install[1],
-                                                   install[2] or key_token),
+                    kit_key_sync.applicable_params(
+                        instance_id, install[0], install[1], install[2] or key_token
+                    ),
                 )
                 names = kit_key_sync.fold_permission(await rows.fetchall())[0]
             # 중지된 원격 서버도 키 권한에는 남지만(D-014) 쓸 수 없으니 PC 목록에는 내지 않는다

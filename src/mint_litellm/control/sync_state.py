@@ -154,6 +154,10 @@ JOIN mint.usage_relations r ON r.id = a.relation_id AND r.status = 'active'
 JOIN mint.servers s ON s.instance_id = a.instance_id AND s.server_id = a.server_id
 WHERE a.scope_type = 'org' AND a.scope_id = o.org_id AND a.status = 'active'
   AND a.valid_from <= now() AND a.valid_until > now() AND a.recert_held_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM mint.denials d WHERE d.instance_id = a.instance_id
+      AND d.scope_type = 'org' AND d.scope_id = a.org_id AND d.lifted_at IS NULL
+      AND d.tools IS NULL AND (d.server_id IS NULL OR d.server_id = a.server_id))
   AND s.identity_kind = 'remote' AND s.status IN ('approved','suspended')
 """
 
@@ -175,22 +179,34 @@ def org_team_targets(conn, instance_id: str) -> list[str]:
 
 
 def desired_for_target(
-    conn: psycopg.Connection, instance_id: str, scope_type: str, scope_id: str
+    conn: psycopg.Connection, instance_id: str, scope_type: str, scope_id: str,
+    current: dict | None = None,
 ) -> Desired:
     """대상(키·팀)의 활성 승인과, 고정이 맞는 대기 승인에서 원하는 서버·도구를 계산한다.
 
     활성 승인은 지금 유효 기간 안일 때만 센다(기간 밖의 권한을 LiteLLM에 열어 두지 않는다).
     """
+    team = scope_id if scope_type == "team" else (current or {}).get("team_id")
+    user = (current or {}).get("user_id") if scope_type == "key" else None
     rows = fetchall(
         conn,
-        "SELECT a.id, a.server_id, a.tools, a.status, a.basis"
+        "WITH member AS (SELECT mint.subject_org(%s, %s, %s) AS org_id)"
+        " SELECT a.id, a.server_id, a.tools, a.status, a.basis"
         " FROM mint.approvals a"
         " JOIN mint.servers s ON s.instance_id = a.instance_id AND s.server_id = a.server_id"
+        " JOIN mint.orgs o ON o.instance_id = a.instance_id AND o.org_id = a.org_id"
+        " JOIN mint.usage_relations r ON r.id = a.relation_id AND r.status = 'active'"
+        " CROSS JOIN member m"
         " WHERE a.instance_id = %s AND a.scope_type = %s AND a.scope_id = %s"
+        " AND (m.org_id IS NULL OR m.org_id = a.org_id) AND o.status = 'active'"
+        " AND a.recert_held_at IS NULL"
+        " AND NOT EXISTS (SELECT 1 FROM mint.denials d WHERE d.instance_id = a.instance_id"
+        "   AND d.scope_type = 'org' AND d.scope_id = a.org_id AND d.lifted_at IS NULL"
+        "   AND d.tools IS NULL AND (d.server_id IS NULL OR d.server_id = a.server_id))"
         " AND s.identity_kind = 'remote' AND ("  # 로컬 서버는 LiteLLM 권한으로 옮기지 않는다
         " (a.status = 'active' AND a.valid_from <= now() AND a.valid_until > now())"
         " OR (a.status = 'pending' AND a.valid_until > now()))",
-        (instance_id, scope_type, scope_id),
+        (instance_id, team, user, instance_id, scope_type, scope_id),
     )
     if scope_type == "team":
         rows.extend(fetchall(

@@ -548,7 +548,13 @@ def create_denial(
          "server_id": server_id, "tools": tools, "org_id": org_id, "reason": reason,
          **({"intake_id": intake_id} if intake_id else {})},
     )
-    base.enqueue_job(ctx, "kit_key_sync", "all")
+    if scope_type == "org" and tools is None:
+        from mint_litellm.control import org_access
+
+        org_access.cancel_calls(ctx, scope_id, server_id=server_id)
+        org_access.resync(ctx)
+    else:
+        base.enqueue_job(ctx, "kit_key_sync", "all")
     return str(denial_id)
 
 
@@ -556,7 +562,7 @@ def lift_denial(ctx: Context, denial_id: str) -> None:
     row = fetchone(
         ctx.conn,
         "UPDATE mint.denials SET lifted_at = now(), lifted_by = %s WHERE instance_id = %s"
-        " AND id = %s AND lifted_at IS NULL RETURNING state_version, scope_type, scope_id",
+        " AND id = %s AND lifted_at IS NULL RETURNING state_version, scope_type, scope_id, tools",
         (ctx.operator.name, ctx.instance_id, denial_id),
     )
     if row is None:
@@ -564,13 +570,18 @@ def lift_denial(ctx: Context, denial_id: str) -> None:
                     (ctx.instance_id, denial_id)):
             return  # 이미 해제된 거부의 재전송은 그대로 성공이다
         raise not_found(f"해제되지 않은 거부 {denial_id}이(가) 없습니다.")
-    base.enqueue_job(ctx, "kit_key_sync", "all")
     ctx.emit(
         EventKind.DENIAL_LIFTED,
         denial_id,
         row["state_version"],
         {"denial_id": denial_id, "scope_type": row["scope_type"], "scope_id": row["scope_id"]},
     )
+    if row["scope_type"] == "org" and row["tools"] is None:
+        from mint_litellm.control import org_access
+
+        org_access.resync(ctx)
+    else:
+        base.enqueue_job(ctx, "kit_key_sync", "all")
 
 
 # ---------------------------------------------------------------------------
