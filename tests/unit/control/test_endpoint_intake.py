@@ -1021,3 +1021,27 @@ def test_the_retry_job_restarts_a_request_left_checking_by_a_failed_run(seeded):
     assert [r["status"] for r in runs] == ["failed", "pending"]
     assert runs[1]["target_ref"] == first["target_ref"]
     assert runs[1]["idempotency_key"] == f"intake_run:{request_id}:2"
+
+
+def test_deferred_block_can_be_retargeted_only_to_a_reported_tool(seeded):
+    world = seeded
+    intake_id = str(submit(world, payload(observed_tools=[])))
+    pass_the_checks(world, intake_id, pack=False)
+    result = world.decide(intake_id, "approve", blocked_tools=["static_name"])
+    assert result["approval_pending"] and not rows(world, "denials")
+    pass_the_checks_pack_only(world, intake_id)
+    assert world.call(lambda ctx: svc.apply_deferred_approval(ctx, intake_id)) == "applied"
+    approval = rows(world, "approvals")[0]
+    assert approval["granted_by"] == "boss" and approval["status"] == "active"
+    world.conn.execute(
+        "INSERT INTO mint.endpoint_tool_lists (instance_id, server_id, key_token, tools,"
+        " tools_sha256) VALUES (%s, 'pyg', %s, %s, %s)",
+        (INSTANCE, KEY, Jsonb([{"name": "actual"}]), HEX))
+    [item] = world.call(lambda ctx: svc.denials.mismatches(ctx, intake_id, "pyg"))
+    assert item["name"] == "static_name" and item["choices"] == ["actual"]
+    with pytest.raises(ControlError):
+        world.call(lambda ctx: svc.denials.retarget(ctx, intake_id, "pyg", str(item["id"]), "bad"))
+    world.call(lambda ctx: svc.denials.retarget(ctx, intake_id, "pyg", str(item["id"]), "actual"))
+    assert not world.call(lambda ctx: svc.denials.mismatches(ctx, intake_id, "pyg"))
+    assert rows(world, "approvals") == [approval]
+    assert [d["tools"] for d in rows(world, "denials") if not d["lifted_at"]] == [["actual"]]

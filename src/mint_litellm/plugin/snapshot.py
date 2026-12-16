@@ -34,6 +34,7 @@ from mint_litellm.endpoint.remediation import (
 )
 from mint_litellm.plugin.buffer import ConsumeRequest, ConsumptionLost
 from mint_litellm.types.canonical import sha256
+from mint_litellm.types.contracts import open_approval
 from mint_litellm.types.events import Event, EventKind, control_source_key
 from mint_litellm.types.identity import OrgStatus, SubjectType, derive_org
 from mint_litellm.types.reason_codes import OBSERVATION_CANDIDATES, Reason
@@ -376,34 +377,25 @@ def offline_policy_doc(
     for server, tool, action in contracts:
         kinds.setdefault(server, {})[tool] = action
 
-    def expand(server: str, tools: Sequence[str] | None) -> set[str]:
-        """``action:<유형>``을 그 서버의 도구 이름으로 펼친다. 분류가 없는 서버는 서버 전체."""
-        if not tools:
-            return {"*"}
-        out = {t for t in tools if not t.startswith("action:")}
-        wanted = {t[7:] for t in tools if t.startswith("action:")}
-        if wanted:
-            if server.startswith("builtin:"):
-                return out  # 기본 기능은 행위 분류가 없어 행위 차단에 걸리지 않는다
-            known = kinds.get(server)
-            if not known:
-                return {"*"}  # 분류를 모르면 막는 쪽
-            out |= {tool for tool, action in known.items() if action in wanted}
-        return out
-
-    blocked: dict[str, set[str]] = {}
+    hidden: dict[str, set[str]] = {}
+    unknown: set[str] = set()
     for scope_type, scope_id, server, tools in denials:
         server = server or (scope_id if scope_type == "server" else "*")
-        if server == "*" and tools and any(t.startswith("action:") for t in tools):
-            for each in kinds:  # 서버를 정하지 않은 행위 차단은 분류를 아는 모든 서버에 건다
-                blocked.setdefault(each, set()).update(expand(each, tools))
-            tools = [t for t in tools if not t.startswith("action:")]
-            if not tools:
-                continue
-        blocked.setdefault(server, set()).update(
-            expand(server, tools) if server != "*" else (tools or ("*",)))
+        names = {t for t in tools or ("*",) if not t.startswith("action:")}
+        if names:
+            hidden.setdefault(server, set()).update(names)
+        actions = {t[7:] for t in tools or () if t.startswith("action:")}
+        if actions and not server.startswith("builtin:"):
+            if server != "*" and not kinds.get(server):
+                # 기존 장애 정책은 유지하되 분류하지 못한 도구까지 목록에서 숨기지 않는다.
+                unknown.add(server)
+            for sid in kinds if server == "*" else (server,):
+                matches = {t for t, kind in kinds.get(sid, {}).items() if kind in actions}
+                if matches:
+                    hidden.setdefault(sid, set()).update(matches)
     for server in whole:
-        blocked.setdefault(server, set()).add("*")
+        hidden.setdefault(server, set()).add("*")
+    blocked = {**hidden, **{server: {"*"} for server in unknown}}
     held: dict[str, set[str]] = {}
     for server, tool in review:
         held.setdefault(server, set()).add(tool)
@@ -412,6 +404,8 @@ def offline_policy_doc(
     return {
         "halt": halt if halt in ("all", "local") else None,
         "blocked": {k: sorted(v)[:512] for k, v in sorted(blocked.items())[:512] if v},
+        **({"hidden": {k: sorted(v)[:512] for k, v in sorted(hidden.items())[:512] if v}}
+           if hidden != blocked else {}),
         "review": {k: sorted(v)[:512] for k, v in sorted(held.items())[:512]},
         "at": at.isoformat(timespec="seconds"),
     }
@@ -691,7 +685,7 @@ def parse_snapshot(doc: Mapping[str, Any]) -> Snapshot:
                 conditions=a["conditions"],
                 status=a["status"],
                 recert_held=a.get("recert_held_at") is not None,
-                all_tools=bool((a.get("basis") or {}).get("intake_id")),
+                all_tools=open_approval(a),
                 requested_by=a.get("requested_by"),
             )
             for a in doc["approvals"]
@@ -1489,14 +1483,15 @@ class PluginDatabase:
 
         async def read(conn: Any) -> Any:
             cur = await conn.execute(
-                "SELECT user_id, team_id FROM mint.endpoint_installs WHERE instance_id = %s"
-                " AND %s IN (key_token, mcp_key_token) AND revoked_at IS NULL LIMIT 1",
+                "SELECT user_id, team_id, key_token, mcp_key_token FROM mint.endpoint_installs"
+                " WHERE instance_id = %s AND %s IN (key_token, mcp_key_token)"
+                " AND revoked_at IS NULL LIMIT 1",
                 (instance_id, key_token),
             )
             who = await cur.fetchone()
             if who is None:
                 return None
-            user_id, team_id = who
+            user_id, team_id, install_key, gateway_key = who
             cur = await conn.execute(
                 "SELECT halt_scope, default_org_id FROM mint.settings WHERE instance_id = %s",
                 (instance_id,),
@@ -1518,13 +1513,13 @@ class PluginDatabase:
                 default_org_id=settings[1], org_status=org_status,
             ).org_id
             scope = (
-                " AND ((scope_type = 'key' AND scope_id = %(key)s)"
+                " AND ((scope_type = 'key' AND scope_id IN (%(key)s, %(gateway)s))"
                 " OR (scope_type = 'user' AND scope_id = %(user)s)"
                 " OR (scope_type = 'team' AND scope_id = %(team)s)"
                 " OR (scope_type = 'org' AND scope_id = %(org)s)"
             )
-            args = {"iid": instance_id, "key": key_token, "user": user_id, "team": team_id,
-                    "org": org_id}
+            args = {"iid": instance_id, "key": install_key, "user": user_id, "team": team_id,
+                    "org": org_id, "gateway": gateway_key}
             cur = await conn.execute(
                 "SELECT scope_type, scope_id, server_id, tools FROM mint.denials"
                 " WHERE instance_id = %(iid)s AND lifted_at IS NULL"
@@ -1548,7 +1543,12 @@ class PluginDatabase:
             conditioned = await cur.fetchall()
             cur = await conn.execute(
                 "SELECT server_id, tool, action_type FROM mint.tool_contracts"
-                " WHERE instance_id = %s AND status = 'approved' LIMIT 20000", (instance_id,))
+                " WHERE instance_id = %s AND status = 'approved'"
+                " UNION ALL SELECT p.server_id, p.tool, p.action_type"
+                " FROM mint.provisional_contracts p WHERE p.instance_id = %s AND NOT EXISTS ("
+                " SELECT 1 FROM mint.tool_contracts t WHERE t.instance_id = p.instance_id"
+                " AND t.server_id = p.server_id AND t.tool = p.tool AND t.status = 'approved')"
+                " LIMIT 20000", (instance_id, instance_id))
             contracts = await cur.fetchall()
             cur = await conn.execute(  # 서버 전체를 쓰지 못하는 상태: 서버 자체
                 "SELECT server_id FROM mint.servers WHERE instance_id = %s"
@@ -1637,7 +1637,7 @@ class PluginDatabase:
 
         async def read(conn: Any) -> list[str]:
             cursor = await conn.execute(
-                "SELECT user_id, team_id FROM mint.endpoint_installs"
+                "SELECT user_id, team_id, mcp_key_token FROM mint.endpoint_installs"
                 " WHERE instance_id = %s AND key_token = %s AND revoked_at IS NULL",
                 (instance_id, key_token),
             )
@@ -1647,7 +1647,8 @@ class PluginDatabase:
             async with conn.cursor(row_factory=dict_row) as rows:
                 await rows.execute(
                     kit_key_sync.APPLICABLE_SQL,
-                    kit_key_sync.applicable_params(instance_id, install[0], install[1], ""),
+                    kit_key_sync.applicable_params(instance_id, install[0], install[1],
+                                                   install[2] or key_token),
                 )
                 names = kit_key_sync.fold_permission(await rows.fetchall())[0]
             # 중지된 원격 서버도 키 권한에는 남지만(D-014) 쓸 수 없으니 PC 목록에는 내지 않는다

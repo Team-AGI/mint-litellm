@@ -420,3 +420,25 @@ def test_a_device_reply_with_its_decision_version_lands_on_that_version(conn, wo
         "SELECT stage, decision_version FROM mint.delivery_receipts"
         " WHERE stage <> 'approved' ORDER BY stage").fetchall() == [
         ("discovered", 5), ("started", 3)]
+
+
+def test_tool_limits_cannot_reopen_an_empty_grant_or_close_future_intake_tools():
+    row = {"server_id": "s", "tools": ["a", "b"], "open_tools": False,
+           "blocked_tools": ["a"]}
+    assert kit_key_sync.fold_permission([row]) == (["s"], {"s": ["b"]})
+    assert kit_key_sync.fold_permission([{**row, "tools": ["a"]}]) == ([], {})
+    assert kit_key_sync.fold_permission([{**row, "open_tools": True}]) == (["s"], {})
+
+
+def test_gateway_key_removes_a_user_block_and_reinstates_it_on_lift(conn, ctx, world):
+    from mint_litellm.control.services import denials
+
+    relation, _, token = world
+    approve(conn, relation, "user", "u1", ("a", "b"))
+    key = denials.deny(ctx, scope_type="user", scope_id="u1", server_id="ctl-everything",
+                       tools=["a"], org_id=None, reason="관리자 차단")
+    assert kit_key_sync.desired_permission(conn, INSTANCE, "u1", "t1", token)[1] == {
+        "ctl-everything": ["b"]}
+    denials.lift(ctx, key)
+    assert kit_key_sync.desired_permission(conn, INSTANCE, "u1", "t1", token)[1] == {
+        "ctl-everything": ["a", "b"]}

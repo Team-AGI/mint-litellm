@@ -372,8 +372,8 @@ def denial_and_approval(
     action_type: str | None = None, listing: bool = False,
 ) -> ApprovalSelection:
     now = snapshot.now
-    # 목록 조회에서는 사후 차단을 숨기지 않는다. 호출 때 막고 해제하면 같은 목록으로 바로 쓴다.
-    for denial in () if listing else snapshot.denials:
+    # 사용자 목록과 직접 호출에 같은 거부를 적용한다. 관리용 검사는 앞에서 분리한다.
+    for denial in snapshot.denials:
         applies = (
             scope_matches(denial.scope_type, denial.scope_id, principal, resolved.server_id)
             and (denial.server_id is None or denial.server_id == resolved.server_id)

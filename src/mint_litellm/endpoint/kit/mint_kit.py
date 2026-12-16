@@ -1850,6 +1850,7 @@ def clean_offline_policy(raw: object) -> dict | None:
     return {
         "halt": halt if halt in ("all", "local") else None,
         "blocked": table(raw.get("blocked")), "review": table(raw.get("review")),
+        **({"hidden": table(raw["hidden"])} if isinstance(raw.get("hidden"), dict) else {}),
         "at": raw.get("at") if isinstance(raw.get("at"), str) else None,
     }
 

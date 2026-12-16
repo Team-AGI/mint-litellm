@@ -50,6 +50,11 @@ ACTION_SCORE: dict[ActionType, int] = {
 ALL_TOOLS = "*"
 
 
+def open_approval(approval) -> bool:
+    """신청 승인과 전체 허용은 이후 발견되는 도구에도 적용한다."""
+    return ALL_TOOLS in approval["tools"] or bool((approval.get("basis") or {}).get("intake_id"))
+
+
 def covers(tools, tool: str) -> bool:
     """승인의 도구 목록이 이 도구를 허용하는가."""
     return ALL_TOOLS in tools or tool in tools

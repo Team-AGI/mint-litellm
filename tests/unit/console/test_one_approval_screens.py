@@ -127,3 +127,20 @@ def test_root_reviews_while_checks_are_running_and_when_provider_is_restricted(w
         form = html.split('id="decision"')[1].split("</form>")[0]
         assert 'value="approve"' in form and "disabled" not in form
         assert 'name="scope_id"' in form and "human-9" in form
+
+
+def test_selected_tool_is_shown_as_optional_and_blocked_on_first_approval(world):
+    world.query("UPDATE mint.settings SET root_operators = ARRAY['root', 'admin']")
+    intake = add_intake(world, source="staff")
+    admin = world.session_client("admin")
+    path = f"/intakes/{intake}"
+    html = admin.get(path).text
+    form = html.split('id="decision"')[1].split("</form>")[0]
+    choice = re.search(r'name="blocked_tools" value="([^"]+)"([^>]*)>', form)
+    assert choice and "checked" not in choice[2]
+    version = re.search(r'name="state_version" value="([0-9]+)"', form)[1]
+    result = form_post(world, admin, path + "/decision", decision="approve",
+                       state_version=version, blocked_tools=choice[1])
+    assert result.status_code == 303
+    assert world.query("SELECT tools FROM mint.denials WHERE intake_id = %s", intake)[0][0] == [
+        choice[1]]

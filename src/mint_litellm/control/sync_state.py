@@ -21,6 +21,7 @@ import psycopg
 from mint_litellm.control.alerts import raise_alert
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.types.canonical import credential_scope, sha256
+from mint_litellm.types.contracts import open_approval
 from mint_litellm.types.ids import new_uuid7
 
 ACTOR = "mint-worker"
@@ -138,8 +139,7 @@ def desired_for_target(
     """
     rows = fetchall(
         conn,
-        "SELECT a.id, a.server_id, a.tools, a.status,"
-        " (a.basis->>'intake_id' IS NOT NULL OR '*' = ANY (a.tools)) AS open_tools"
+        "SELECT a.id, a.server_id, a.tools, a.status, a.basis"
         " FROM mint.approvals a"
         " JOIN mint.servers s ON s.instance_id = a.instance_id AND s.server_id = a.server_id"
         " WHERE a.instance_id = %s AND a.scope_type = %s AND a.scope_id = %s"
@@ -156,7 +156,7 @@ def desired_for_target(
         if row["status"] == "pending" and not pin_satisfied(conn, instance_id, row["server_id"]):
             continue
         servers.add(row["server_id"])
-        if row["open_tools"]:
+        if open_approval(row):
             open_servers.add(row["server_id"])
         tools.setdefault(row["server_id"], set()).update(row["tools"])
         ids.append(str(row["id"]))

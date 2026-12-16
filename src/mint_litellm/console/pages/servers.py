@@ -390,6 +390,8 @@ def tool_control(
     tool: str = Form(""),
     user: str = Form(""),
     action_type: str = Form(""),
+    intake_id: str = Form(""),
+    denial_id: str = Form(""),
     reason: str = Form(""),
     next: str = Form(""),
     actor: Actor = Depends(page_actor),
@@ -406,6 +408,8 @@ def tool_control(
                 tools=[tool] if tool else None, reason=reason.strip() or "관리자 차단",
                 org_id=None, action_types=[action_type] if action_type else None,
             )
+        elif operation == "retarget":
+            denial_service.retarget(actor.ctx, intake_id, server_id, denial_id, tool)
         elif operation == "unblock":
             for d in reads.denials(actor.conn, actor.instance, active_only=True):
                 if (
@@ -423,7 +427,8 @@ def tool_control(
         else:
             raise ValueError(operation)
 
-    ok = {"block": "denied", "unblock": "lifted"}.get(operation, "review_changed")
+    ok = {"block": "denied", "unblock": "lifted", "retarget": "denied"}.get(
+        operation, "review_changed")
     return act(
         actor, action, ok, back,
         lambda **kw: server_page(request, actor, server_id, tab="contract", **kw),
@@ -1195,6 +1200,11 @@ def intake_page(
         "static_tools": static_tools,
         "runtime_tools": runtime_tools,
         "tool_rows": tool_calls(tools, seen, approved),
+        "block_choices": sorted(
+            {t["tool"] for t in tools} | {t["name"] for t in (*static_tools, *runtime_tools)}
+        ),
+        "mismatches": denial_service.mismatches(actor.ctx, intake_id, intake["server_id"])
+        if approved and local and actor.role == "admin" else [],
         "delivery": delivery,
         "seen": seen,
         "i": intake,
@@ -1486,12 +1496,14 @@ def decide_intake(
     scope_type: str = Form("user"),
     scope_id: str = Form(""),
     narrow_network: str = Form(""),
+    blocked_tools: list[str] = Form([]),
     narrow_files: str = Form(""),
     narrow_file_access: list[str] = Form([]),
     actor: Actor = Depends(page_actor),
 ):
     def action():
         body = api.IntakeDecisionBody(
+            blocked_tools=blocked_tools or None,
             narrow_network="none" if narrow_network == "none" else None,
             narrow_file_access=narrow_file_access if narrow_files else None,
             state_version=state_version,
@@ -1521,6 +1533,7 @@ def decide_intake(
             actor,
             intake_id,
             decision_form={
+                "blocked_tools": blocked_tools,
                 "reason": reason,
                 "valid_days": valid_days,
                 "scope_type": scope_type,

@@ -3087,7 +3087,7 @@ class ToolListTap:
             if isinstance(msg["id"], (str, int)) and len(self.pending) < 16:
                 self.pending[msg["id"]] = first
 
-    def server_line(self, line: bytes) -> None:
+    def server_line(self, line: bytes) -> bytes | None:
         if not self.pending or b'"result"' not in line:
             return
         try:
@@ -3108,6 +3108,17 @@ class ToolListTap:
             self.pages = []
         elif not result.get("nextCursor"):
             self.save()
+        # 원본을 보고한 뒤 사용자에게 전달하는 목록에서만 차단 도구를 뺀다.
+        policy = load_offline_policy(self.state_dir) or {}
+        blocked = policy.get("hidden", policy.get("blocked"))
+        visible = [
+            t for t in result["tools"]
+            if not isinstance(t, dict) or not _listed(blocked, self.server, t.get("name"))
+        ]
+        if len(visible) != len(result["tools"]):
+            result["tools"] = visible
+            return json.dumps(msg, separators=(",", ":")).encode() + b"\n"
+        return None
 
     def save(self) -> bool:
         """바뀐 목록만 쓴다(같으면 쓰지 않는다). 쓰지 못해도 서버에는 영향이 없다."""
@@ -3175,30 +3186,26 @@ def clear_start_failure(state_dir: str, server: str) -> None:
         pass
 
 
-def relay(source: Any, sink: Any, watch: Callable[[bytes], None] | None) -> None:
-    """줄을 그대로 전달하며 ``watch``에 완성된 줄(상한 이내)만 보여 준다."""
-    line, over = bytearray(), False
-    while True:
-        chunk = source.readline(65536)
-        if not chunk:
-            return
-        sink.write(chunk)
+def _forwarded(line: bytes, watch: Callable | None) -> bytes:
+    if watch is not None:
+        try:
+            filtered = watch(line)
+            if isinstance(filtered, bytes):
+                return filtered
+        except Exception:  # 관측 오류는 전달을 막지 않는다.
+            pass
+    return line
+
+
+def relay(source: Any, sink: Any, watch: Callable | None) -> None:
+    """관측할 줄만 상한까지 모은다. 긴 줄은 이어지는 조각까지 원본으로 보낸다."""
+    over = False
+    while chunk := source.readline(LINE_MAX + 1 if watch and not over else 65536):
+        complete = chunk.endswith(b"\n")
+        sink.write(_forwarded(chunk, watch) if complete and not over and len(chunk) <= LINE_MAX
+                   else chunk)
         sink.flush()
-        if watch is None:
-            continue
-        if not over:
-            line += chunk
-            if len(line) > LINE_MAX:
-                over = True
-                line.clear()
-        if chunk.endswith(b"\n"):
-            if not over:
-                try:
-                    watch(bytes(line))
-                except Exception:  # 관측은 전달을 막지 않는다.
-                    pass
-            line.clear()
-            over = False
+        over = not complete
 
 
 Judge = Callable[[str, "dict[str, Any]"], "str | None"]  # (도구, 인자) -> 판정 참조, 거부면 Refuse
@@ -3314,43 +3321,29 @@ class Mediator:
                     except Exception:  # 관측은 전달을 막지 않는다.
                         pass
 
-    def drain(self, source: Any, sink: Any, watch: Callable[[bytes], None] | None) -> None:
+    def drain(self, source: Any, sink: Any, watch: Callable | None) -> None:
         """서버 -> 하네스. 줄이 끝날 때까지 출력을 잠그고, 허용한 호출의 응답이면 결과를 알린다."""
         self.sink = sink
-        line, over, held = bytearray(), False, False
         try:
-            while True:
-                chunk = source.readline(65536)
-                if not chunk:
-                    return
-                if not held:
-                    self.out.acquire()
-                    held = True
-                sink.write(chunk)
-                sink.flush()
-                if not over:
-                    line += chunk
-                    if len(line) > LINE_MAX:
-                        over, line = True, bytearray()
-                if chunk.endswith(b"\n"):
-                    self.out.release()
-                    held = False
-                    if not over:
-                        self._seen(bytes(line), watch)
-                    line, over = bytearray(), False
+            while chunk := source.readline(LINE_MAX + 1):
+                complete = chunk.endswith(b"\n") and len(chunk) <= LINE_MAX
+                if complete:
+                    self._write(_forwarded(chunk, watch))
+                    self._seen(chunk)
+                    continue
+                with self.out:
+                    while chunk:
+                        sink.write(chunk)
+                        sink.flush()
+                        if chunk.endswith(b"\n"):
+                            break
+                        chunk = source.readline(65536)
         finally:
-            if held:
-                self.out.release()
             for reference in self.allowed.values():  # 응답 없이 끝난 호출: 실행 여부를 모른다
                 self._report(reference, "unknown", None)
             self.allowed.clear()
 
-    def _seen(self, line: bytes, watch: Callable[[bytes], None] | None) -> None:
-        if watch is not None:
-            try:
-                watch(line)
-            except Exception:
-                pass
+    def _seen(self, line: bytes) -> None:
         if not self.allowed or b'"id"' not in line:
             return
         try:

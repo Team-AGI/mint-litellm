@@ -56,6 +56,7 @@ from mint_litellm.control.sync_state import (
     withdraw_grant,
 )
 from mint_litellm.types.canonical import canonical_text, pin_sha256, sha256
+from mint_litellm.types.contracts import open_approval
 from mint_litellm.types.decision import normalize_auth_type, url_sha256
 from mint_litellm.types.events import EventKind
 from mint_litellm.types.ids import new_uuid7
@@ -910,7 +911,7 @@ def _record_server(
 
 def _open_tools(approval: dict) -> bool:
     """신청 승인이거나 도구에 ``*``가 있는 승인은 모든 도구를 허용한다(도구 권한 항목이 없다)."""
-    return "*" in approval["tools"] or bool((approval.get("basis") or {}).get("intake_id"))
+    return open_approval(approval)
 
 
 def _target_ready(client: LiteLLMSync, approval: dict) -> bool:

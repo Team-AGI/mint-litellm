@@ -107,3 +107,37 @@ def test_the_reporter_sends_only_changed_lists(tmp_path):
     assert item["server"] == "srv" and item["tools"][0]["name"] == "read_file"
     kit.mark_tool_lists_sent(home, [item])
     assert kit.scan_tool_lists(home) == []
+
+
+def test_both_relays_hide_denied_tools_but_report_the_original_pages(tmp_path, monkeypatch):
+    policy = {"blocked": {"srv": ["blocked"]}}
+    monkeypatch.setattr(agent, "load_offline_policy", lambda state: policy)
+    mediator = agent.Mediator(lambda *a: None, lambda *a: None)
+    for send in (agent.relay, mediator.drain):
+        tap = tapped(tmp_path)
+        tap.client_line(LIST_REQ)
+        reply = answer([tool("blocked"), tool("read")], nextCursor="more") + b"\n"
+        sink = io.BytesIO()
+        send(io.BytesIO(reply), sink, tap.server_line)
+        assert json.loads(sink.getvalue())["result"] == {"tools": [tool("read")],
+                                                        "nextCursor": "more"}
+        tap.client_line(json.dumps({"id": 8, "method": "tools/list",
+                                    "params": {"cursor": "more"}}).encode())
+        tap.server_line(answer([tool("future")], rid=8))
+        assert [t["name"] for t in stored(tmp_path)["tools"]] == ["blocked", "read", "future"]
+        tap.client_line(LIST_REQ)
+        policy.clear()
+        sink = io.BytesIO()
+        send(io.BytesIO(reply), sink, tap.server_line)
+        assert sink.getvalue() == reply
+        policy.update(blocked={"srv": ["blocked"]})
+
+
+def test_unavailable_policy_preserves_an_approved_list(tmp_path, monkeypatch):
+    tap = tapped(tmp_path)
+    tap.client_line(LIST_REQ)
+    monkeypatch.setattr(agent, "load_offline_policy", lambda state: None)
+    reply = answer([tool("new")]) + b"\n"
+    out = io.BytesIO()
+    agent.relay(io.BytesIO(reply), out, tap.server_line)
+    assert out.getvalue() == reply

@@ -731,6 +731,7 @@ class RequesterBody(Versioned):
 
 
 class IntakeDecisionBody(Versioned):
+    blocked_tools: list[str] | None = None
     decision: Literal["approve", "except", "reject"]
     reason: str | None = None
     valid_days: int | None = None
@@ -779,6 +780,7 @@ def decide_intake(
         intake_id,
         body.decision,
         **narrowing,
+        blocked_tools=body.blocked_tools,
         reason=body.reason,
         valid_until=valid_until,
         scope_type=body.scope_type,
@@ -791,8 +793,8 @@ def decide_intake(
     )
 
 
-HOLD_FIELDS = ("reason", "valid_days", "scope_type", "scope_id", "team_id", "allowed_hosts",
-               "narrow_network", "narrow_file_access")
+HOLD_FIELDS = ("blocked_tools", "reason", "valid_days", "scope_type", "scope_id", "team_id",
+               "allowed_hosts", "narrow_network", "narrow_file_access")
 
 
 def hold_exception(actor: Actor, intake_id: str, body: IntakeDecisionBody) -> dict:

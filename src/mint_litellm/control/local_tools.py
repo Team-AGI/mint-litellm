@@ -40,21 +40,22 @@ def input_keys(schema: dict) -> list[str]:
     return sorted(props) if isinstance(props, dict) else []
 
 
-def _reported(ctx: Context) -> list[dict]:
+def _reported(ctx: Context, server_id: str | None = None) -> list[dict]:
     return fetchall(
         ctx.conn,
-        "SELECT DISTINCT ON (l.server_id) l.server_id, l.tools, i.key_alias, s.state_version"
+        "SELECT DISTINCT ON (l.server_id) l.server_id, l.tools, l.truncated,"
+        " i.key_alias, s.state_version"
         " FROM mint.endpoint_tool_lists l"
         " JOIN mint.endpoint_installs i ON i.instance_id = l.instance_id"
         "  AND i.key_token = l.key_token AND i.revoked_at IS NULL"
         " JOIN mint.servers s ON s.instance_id = l.instance_id AND s.server_id = l.server_id"
         "  AND s.identity_kind = 'stdio' AND s.status = 'approved'"
-        " WHERE l.instance_id = %s"
+        " WHERE l.instance_id = %s AND (%s::text IS NULL OR l.server_id = %s)"
         " AND l.reported_at >= coalesce(s.local_tools_since, '-infinity')"
         " AND NOT (i.user_id = ANY(s.exec_pilot_users) AND l.reported_at"
         "  < s.exec_pilot_until + make_interval(secs => %s))"
         " ORDER BY l.server_id, l.reported_at DESC",
-        (ctx.instance_id, servers.HANDOVER_SECONDS),
+        (ctx.instance_id, server_id, server_id, servers.HANDOVER_SECONDS),
     )
 
 

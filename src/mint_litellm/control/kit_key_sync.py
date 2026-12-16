@@ -20,11 +20,27 @@ from mint_litellm.endpoint.routes import KIT_KEY_ROUTES
 Permission = tuple[list[str], dict[str, list[str]]]
 
 _APPLICABLE = """
-SELECT a.server_id, a.tools, a.basis->>'intake_id' AS intake_id,
+SELECT a.server_id, a.tools, denied.names AS blocked_tools, a.basis->>'intake_id' AS intake_id,
   (a.basis->>'intake_id' IS NOT NULL OR '*' = ANY (a.tools)) AS open_tools
 FROM mint.approvals a
 JOIN mint.servers s ON s.instance_id = a.instance_id AND s.server_id = a.server_id
+LEFT JOIN LATERAL (
+  SELECT bool_or(d.tools IS NULL) AS whole,
+         array_agg(DISTINCT name) FILTER (WHERE name IS NOT NULL) AS names
+    FROM mint.denials d LEFT JOIN LATERAL unnest(d.tools) AS item(name) ON true
+   WHERE d.instance_id = a.instance_id AND d.lifted_at IS NULL
+     AND (d.server_id IS NULL OR d.server_id = a.server_id)
+     AND (d.org_id IS NULL OR d.org_id = a.org_id)
+     AND ((d.scope_type = 'server' AND d.scope_id = a.server_id)
+       OR (d.scope_type = 'org' AND d.scope_id = a.org_id)
+       OR (d.scope_type = 'user' AND d.scope_id = %(user)s)
+       OR (d.scope_type = 'team' AND d.scope_id = %(team)s)
+       OR (d.scope_type = 'key' AND (d.scope_id = %(key)s OR d.scope_id IN (
+          SELECT key_token FROM mint.endpoint_installs WHERE instance_id = %(iid)s
+            AND mcp_key_token = %(key)s AND user_id = %(user)s AND revoked_at IS NULL))))
+) denied ON true
 WHERE a.instance_id = %(iid)s AND a.status = 'active'
+  AND denied.whole IS NOT TRUE
   AND a.valid_from <= now() AND a.valid_until > now()
   AND s.identity_kind = %(kind)s
   -- 중지된 원격 서버는 키에 남겨 MINT 판정이 「[막힘] 중지된 서버」로 답하게 한다(D-014).
@@ -86,11 +102,13 @@ def fold_permission(rows: list[dict]) -> Permission:
     for row in rows:
         server = row["server_id"]
         if row["open_tools"]:
-            tools[server] = None  # 전체 허용 뒤에는 개별 도구를 모을 필요가 없다
-        elif server not in tools:
-            tools[server] = set(row["tools"] or ())
-        elif tools[server] is not None:
-            tools[server].update(row["tools"] or ())
+            # LiteLLM은 허용 목록만 받는다. 새 도구를 빠뜨리지 않도록 전체 승인에서는
+            # 게이트웨이의 목록·호출 훅과 PC 정책이 차단 대상을 제외한다.
+            tools[server] = None
+        else:
+            names = set(row["tools"] or ()) - set(row.get("blocked_tools") or ())
+            if names and tools.setdefault(server, set()) is not None:
+                tools[server].update(names)
     return list(tools), {s: sorted(t) for s, t in tools.items() if t}
 
 
@@ -100,7 +118,7 @@ def local_servers_for(
     """그 사용자에게 적용되는 활성 승인이 있는 로컬(stdio) 서버(설치 묶음에 넣을 서버)."""
     rows = fetchall(conn, _APPLICABLE, {"iid": instance_id, "key": "", "user": user_id,
                                         "team": team_id or "", "kind": "stdio"})
-    return {r["server_id"] for r in rows}
+    return set(fold_permission(rows)[0])
 
 
 def sync_kit_keys(conn: psycopg.Connection, instance_id: str, client: LiteLLMSync) -> int:

@@ -530,6 +530,7 @@ def create_denial(
     reason: str,
     org_id: str | None,
     action_types: list[str] | None = None,
+    intake_id: str | None = None,
 ) -> str:
     """거부를 만든다. ``tools``는 도구 이름, ``action_types``는 행위 유형 단위."""
     if action_types:
@@ -555,18 +556,20 @@ def create_denial(
     row = fetchone(
         ctx.conn,
         "INSERT INTO mint.denials (id, instance_id, org_id, scope_type, scope_id, server_id,"
-        " tools, reason, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        " tools, reason, created_by, intake_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
         " RETURNING state_version",
         (denial_id, ctx.instance_id, org_id, scope_type, scope_id, server_id, tools, reason,
-         ctx.operator.name),
+         ctx.operator.name, intake_id),
     )
     ctx.emit(
         EventKind.DENIAL_CREATED,
         denial_id,
         row["state_version"],
         {"denial_id": str(denial_id), "scope_type": scope_type, "scope_id": scope_id,
-         "server_id": server_id, "tools": tools, "org_id": org_id, "reason": reason},
+         "server_id": server_id, "tools": tools, "org_id": org_id, "reason": reason,
+         **({"intake_id": intake_id} if intake_id else {})},
     )
+    base.enqueue_job(ctx, "kit_key_sync", "all")
     return str(denial_id)
 
 
@@ -582,6 +585,7 @@ def lift_denial(ctx: Context, denial_id: str) -> None:
                     (ctx.instance_id, denial_id)):
             return  # 이미 해제된 거부의 재전송은 그대로 성공이다
         raise not_found(f"해제되지 않은 거부 {denial_id}이(가) 없습니다.")
+    base.enqueue_job(ctx, "kit_key_sync", "all")
     ctx.emit(
         EventKind.DENIAL_LIFTED,
         denial_id,
