@@ -30,7 +30,8 @@
 </tbody></table>
 <h2>조직별 MCP 사용 범위</h2>
 {% if matrix %}
-<p>중지하면 개인·팀 승인도 함께 멈춥니다. 재개하면 유효한 승인만 돌아옵니다. 조직 허용을 해제해도 개인·팀 승인은 유지됩니다.</p>
+<p>중지하면 개인·팀 승인도 멈춥니다. 재개 시 유효한 승인만 복구됩니다.</p>
+<p>조직 허용을 해제해도 개인·팀 승인은 유지됩니다.</p>
 {% set operations = {'allow':'조직 허용', 'suspend':'중지', 'resume':'재개', 'revoke':'조직 허용 해제'} %}
 <form method="post" action="/orgs/matrix">
   {{ m.csrf(actor) }}
@@ -62,7 +63,7 @@
   <button type="submit" class="primary">변경한 항목 저장</button>
   <button type="reset">선택 초기화</button>
 </form>
-{% else %}<p>활성 조직과 승인된 MCP 서버가 있으면 여기에서 사용 범위를 관리할 수 있습니다.</p>{% endif %}
+{% else %}<p>활성 조직과 승인된 MCP 서버가 있어야 합니다.</p>{% endif %}
 <h2>구성원</h2>
 <p>사용자, 팀, 기본 조직 순으로 적용합니다.</p>
 {% if active %}
