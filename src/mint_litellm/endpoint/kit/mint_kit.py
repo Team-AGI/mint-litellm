@@ -3859,6 +3859,8 @@ class Kit:
         try:
             policy = json.loads(read_trusted(self.programs / POLICY_FILE, self.root_owned()))
             controls = {k: policy[k] for k in ("halt", "blocked", "review")}
+            if "hidden" in policy:
+                controls["hidden"] = policy["hidden"]
             raw = read_trusted(self.programs / "contracts.json", self.root_owned())
             controls["servers"] = {
                 n: contract_version(c) for n, c in json.loads(raw)["servers"].items()

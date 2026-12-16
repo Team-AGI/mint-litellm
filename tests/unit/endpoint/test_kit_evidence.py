@@ -92,3 +92,17 @@ def test_install_failure_reports_only_an_actionable_category(tmp_path, error, ki
     assert "private" not in str(payload)
     assert payload["action"] == "failed" and payload["mode"] == "none"
     assert ReportBody.model_validate(payload).install_failure == kind
+
+
+def test_receipt_distinguishes_hidden_tools_from_offline_only_blocks(tmp_path, reports):
+    kit = make_kit(unpack(tmp_path), tmp_path, managed=True)
+    state = kit.install()
+    policy = {**POLICY, "hidden": {}}
+    kit_module.save_offline_policy(kit.home, policy, 100, kit.programs)
+    expected = [
+        {"name": n, "version": kit_module.contract_version(c)}
+        for n, c in kit.local_contracts().items()
+    ]
+    actual = kit.policy_receipt(state)["policy"]
+    assert actual == evidence.policy_hash(expected, policy)
+    assert actual != evidence.policy_hash(expected, POLICY)

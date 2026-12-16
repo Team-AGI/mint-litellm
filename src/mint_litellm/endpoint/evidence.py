@@ -30,6 +30,8 @@ class Receipt(BaseModel):
 def policy_hash(desired: list[dict], offline: dict) -> str:
     """대상별 계약 및 차단·검토 정책을 대조한다. 매번 달라지는 전송 시각은 제외한다."""
     controls = {k: offline[k] for k in ("halt", "blocked", "review")}
+    if "hidden" in offline:
+        controls["hidden"] = offline["hidden"]
     controls["servers"] = {row["name"]: row["version"] for row in desired}
     raw = json.dumps(controls, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()
