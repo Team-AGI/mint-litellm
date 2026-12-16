@@ -600,7 +600,10 @@ def sync_server(ctx: JobContext) -> None:
     pinned = False
     if active:
         resolve_alert(conn, inst, key)
-        fill_call_limits(ctx, client, server_id, client.get_server(server_id) or server)
+        current = client.get_server(server_id) or server
+        if current.get("allow_all_keys") is True:
+            _close_allow_all_keys(ctx, client, server_id, current)
+        fill_call_limits(ctx, client, server_id, current)
         pinned = _pin_step(ctx, client, server_id)
     else:
         raise_alert(conn, inst, kind="sync_divergence", severity="high", dedup_key=key,

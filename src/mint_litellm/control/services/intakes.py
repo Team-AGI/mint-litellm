@@ -892,6 +892,14 @@ def _supersede_candidates(ctx: Context, server_id: str) -> None:
 
 def _decided(ctx: Context, row: dict, decision: str, reason: str, extra: dict,
              explicit_network: bool = False) -> dict:
+    forced = row["status"] == "checking" or (
+        row["status"] == "received" and decision != "rejected"
+    )
+    if forced:
+        from mint_litellm.control.services.root_controls import require_root
+
+        require_root(ctx)
+        ctx.conn.execute("SET LOCAL mint.root_force = 'on'")
     updated = fetchone(
         ctx.conn,
         "UPDATE mint.intakes SET status = 'decided', decision = %s, decided_by = %s,"
@@ -899,6 +907,8 @@ def _decided(ctx: Context, row: dict, decision: str, reason: str, extra: dict,
         " network_legacy = network_legacy AND NOT %s WHERE id = %s RETURNING *",
         (decision, ctx.operator.name, reason, explicit_network, row["id"]),
     )
+    if forced:
+        ctx.conn.execute("SET LOCAL mint.root_force = 'off'")
     if decision in ("approved", "exception"):
         ctx.conn.execute(
             "INSERT INTO mint.delivery_receipts (instance_id, intake_id, decision_version, stage)"
@@ -926,6 +936,8 @@ def conclude(ctx: Context, intake_id: str, *, needs_registry_credentials: bool) 
         if row["status"] == "decided" and row["decision"] in ("rejected", "withdrawn"):
             # 검사 중 철회·강제 반려: 남은 검사는 결정을 보고 멈추고, 그 사이 만든 후보는 거둔다
             _supersede_candidates(ctx, row["server_id"])
+            return "decided"
+        if row["status"] == "decided":  # 검사 도중 root가 이미 승인한 신청
             return "decided"
         if row["status"] != "checking":
             raise conflict(f"checking이 아닌 신청({row['status']})은 판정할 수 없습니다.")
@@ -1058,9 +1070,11 @@ def decide(
         raise ControlError("네트워크는 none으로만 좁힐 수 있습니다.")
     if decision in ("except", "reject") and reason is None:
         raise ControlError("사유가 필요합니다(--reason).")
+    from mint_litellm.control.services import root_controls
+
     with transact(ctx):
-        if early:  # Root 강제 조치: 검사 전·검사 중 결정을 막는 DB 불변식을 이 트랜잭션에서만 연다
-            ctx.conn.execute("SET LOCAL mint.root_force = 'on'")
+        if early:
+            root_controls.require_root(ctx)
         row = get(ctx, intake_id, lock=True)
         if expected_version is not None and row["state_version"] != expected_version:
             raise conflict(f"신청의 상태 버전이 요청({expected_version})과 다릅니다"
@@ -1069,16 +1083,21 @@ def decide(
                 decision != "reject") and row["decision"] != "withdrawn":
             return row  # 같은 결정의 재전송·동시 클릭은 이미 내려진 결정을 그대로 돌려준다
         waiting = ("passed", "indeterminate", "failed")  # 검사 결과와 무관하게 관리자가 결정한다
-        required = {"approve": waiting, "except": waiting, "reject": waiting}[decision]
-        if early and decision in ("reject", "except"):
-            required = (*waiting, "received", "checking")
-        if row["status"] not in required:
+        root = root_controls.is_root(ctx)
+        in_progress = row["status"] in ("received", "checking")
+        if in_progress and root and (early or decision in ("approve", "reject")):
+            if decision != "reject" and not is_complete(row):
+                row = root_controls.complete_submission(ctx, row)
+        elif row["status"] not in waiting:
             raise conflict(f"{row['status']} 상태의 신청은 {decision}할 수 없습니다.")
         second_info = _require_separation(ctx, row, second, decision == "except")
         checks = latest_checks(ctx.conn, ctx.instance_id, row["id"])
         if decision == "reject":
+            if in_progress and not early:
+                return _root_reject(ctx, row, reason)
             return _reject(ctx, row, reason)
-        if decision != "reject" and any(c["reason_code"] == "ALL_KEYS_NOT_CLOSED" for c in checks):
+        keys_open = any(c["reason_code"] == "ALL_KEYS_NOT_CLOSED" for c in checks)
+        if keys_open and not root:
             raise conflict(
                 "승인한 제출 서버의 allow_all_keys를 끄지 못해 진행할 수 없습니다. "
                 "LiteLLM에서 서버를 정리하거나 재검사하십시오."
@@ -1091,6 +1110,20 @@ def decide(
                 raise ControlError(
                     f"예외 승인의 유효 기간은 {EXCEPTION_MAX_DAYS}일을 넘을 수 없습니다."
                 )
+        provider = intake_checks.provider_limit_enabled() and any(
+            c["reason_code"] == "PROVIDER_NOT_ALLOWED" for c in checks
+        )
+        if root and not early and (in_progress or provider or keys_open):
+            reason = reason or ("검사를 마치기 전에 승인했습니다." if in_progress
+                                else default_reason(row))
+            root_controls.record(
+                ctx, "intake_except", row["server_id"], reason,
+                impact={"status": row["status"], "provider": provider, "keys_open": keys_open},
+                refs={"intake_id": str(row["id"])},
+            )
+        if in_progress:
+            _server_to(ctx, row["server_id"], "validating", ("pending", "rejected"))
+            _server_to(ctx, row["server_id"], "awaiting_approval", ("validating",))
         return _approve(
             ctx,
             row,
@@ -1102,11 +1135,20 @@ def decide(
             team_id,
             second_info,
             checks,
-            litellm,
+            None if root else litellm,
             allowed_hosts,
             narrow_network,
             narrow_file_access,
         )
+
+
+def _root_reject(ctx: Context, row: dict, reason: str) -> dict:
+    from mint_litellm.control.services import root_controls
+
+    root_controls.require_root(ctx)
+    root_controls.record(ctx, "intake_reject", row["server_id"], reason,
+                         refs={"intake_id": str(row["id"])})
+    return _reject(ctx, row, reason)
 
 
 def _reject(ctx: Context, row: dict, reason: str) -> dict:

@@ -2,8 +2,10 @@
 {% block title %}신청 상세 · MINT{% endblock %}
 {% block page_class %}wide intake-detail{% endblock %}
 {% block body %}
+{% set root_review = is_root(actor) %}
+{% set decidable = i.status in ('passed', 'indeterminate', 'failed') or (root_review and i.status in ('received', 'checking')) %}
 <a class="back-link" href="/intakes">← 도입 신청 목록</a>
-{% if can(actor, 'intake approve') and i.status in ('passed', 'indeterminate', 'failed') %}<a href="#decision" class="jump-link" hx-boost="false">결정으로 이동</a>{% endif %}
+{% if can(actor, 'intake approve') and decidable %}<a href="#decision" class="jump-link" hx-boost="false">결정으로 이동</a>{% endif %}
 <h1>{{ server_name }} {{ m.badge(L.DECISION, i.decision) if i.status == 'decided' and i.decision else m.badge(L.INTAKE, i.status) }}</h1>
 {% set withdrawal_source_owner = i.requested_by == actor.ctx.operator.user_id and i.source in ('operator', 'staff', 'endpoint') %}
 {% if withdrawal_source_owner and i.status in ('received','checking','passed','indeterminate','failed') %}
@@ -30,7 +32,7 @@
 <ol class="steps" aria-label="진행 단계">{% for level, text in progress %}<li class="{{ level }}"><span class="icon" aria-hidden="true">{{ ICONS[level] }}</span>{{ text }}</li>{% endfor %}</ol>
 {% if delivery %}<h2>적용 단계</h2><ol class="steps" aria-label="적용 단계">{% for level, text in delivery %}<li class="{{ level }}"><span class="icon" aria-hidden="true">{{ ICONS[level] }}</span>{{ text }}{% if stuck and loop.index0 == stuck.index %} · {{ stuck.text }}{% if stuck.href %} <a class="button" href="{{ stuck.href }}">대상 바꾸기</a>{% endif %}{% endif %}</li>{% endfor %}</ol>{% endif %}
 {% if hold %}<div class="effect">두 번째 승인 대기 · 요청자 {{ hold.first_name }} · 만료 {{ hold.expires_at | when }}</div>{% endif %}
-{% if provider_blocked %}<div class="banner error">제공자가 허용되지 않았습니다. <a href="/access?tab=allowlists">제공자 허용</a> 후 {% if i.status == "indeterminate" %}재검사하세요.{% else %}<a href="/intakes/new?server_id={{ i.server_id | urlencode }}">다시 신청</a>하세요.{% endif %}</div>{% endif %}
+{% if provider_blocked %}<div class="banner error">제공자가 허용 목록에 없습니다. {% if root_review %}승인해도 다른 신청에는 제공자 제한이 유지됩니다.{% else %}<a href="/access?tab=allowlists">제공자 허용</a> 후 {% if i.status == "indeterminate" %}재검사하세요.{% else %}<a href="/intakes/new?server_id={{ i.server_id | urlencode }}">다시 신청</a>하세요.{% endif %}{% endif %}</div>{% endif %}
 {% if inspect.open %}<div class="effect">단말 검사 대기 · 남은 시간 {{ inspect.left }}</div>
 {% endif %}
 {% if job_error %}<div class="banner error" role="alert">{{ job_error.what | default('검사') }}를 진행하지 못했습니다: {{ job_error.text }} · {{ job_error.n }}/{{ job_error.limit }}회 시도{% if job_error.stopped %} · 재시도를 멈췄습니다{% else %} · 다음 시도 {{ job_error.next | when }}{% endif %}</div>{% endif %}
@@ -82,12 +84,13 @@
 </div>
 {% if can(actor, 'intake approve') %}
 <aside>
-{% if i.status in ('passed', 'indeterminate', 'failed') %}
+{% if decidable %}
 <section class="decision-panel"><h2>결정</h2>
 <form method="post" action="/intakes/{{ i.id }}/decision" class="form" id="decision" tabindex="-1">
   {{ m.csrf(actor) }}<input type="hidden" name="state_version" value="{{ i.state_version }}">
   {% set target = decision_form.scope_id if decision_form.scope_id is defined else default_target %}
-  {% set pick = i.source == 'operator' and not target %}
+  {% set pick = i.source == 'operator' and not target and not root_review %}
+  {% if i.status in ('received', 'checking') %}<p>검사가 끝나기 전에 결정하면 강제 조치 기록에 남습니다.</p>{% endif %}
   {% if revision %}<p class="muted">채택하면: 새 판 {{ revision.to_short }} 적용 · 승인 대상·기한 유지</p>
   <details{% if error %} open{% endif %}><summary>추가 설정</summary>
   {% else %}<p class="muted">승인하면: {{ '대상을 고르십시오' if pick else ((decision_form.scope_id or requester_name or target) or '—') }} · {{ (decision_form.valid_days ~ '일') if decision_form.valid_days else '기한 없음' }}</p>
@@ -108,7 +111,7 @@
   <label>사유(선택)<textarea name="reason" maxlength="500">{{ decision_form.reason or "" }}</textarea></label>
   </details>
   <div class="actions">
-    <button type="submit" name="decision" value="approve" class="primary"{% if provider_blocked %} disabled title="제공자를 먼저 허용하십시오"{% endif %}>{{ '새 판 채택' if revision else '승인' }}</button>
+    <button type="submit" name="decision" value="approve" class="primary"{% if provider_blocked and not root_review %} disabled title="제공자를 먼저 허용하십시오"{% endif %}>{{ '새 판 채택' if revision else '승인' }}</button>
     <button type="submit" name="decision" value="reject" formnovalidate>거부</button>
   </div>
 </form>

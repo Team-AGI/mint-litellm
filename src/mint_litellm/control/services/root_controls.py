@@ -194,6 +194,27 @@ def _halt_impact(ctx: Context, scope: str) -> dict:
 # --- 신청·서버 ------------------------------------------------------------------------------
 
 
+def complete_submission(ctx: Context, row: dict) -> dict:
+    """LiteLLM 제출에서 비어 있는 심사 항목만 채운다. 원래 제출자와 소유자는 보존한다."""
+    from mint_litellm.control.services.staff_intakes import DEFAULTS
+
+    require_root(ctx)
+    user = row["requested_by"] or ctx.operator.user_id or ctx.operator.name
+    readiness = {key: DEFAULTS[key] for key in intakes.READINESS_KEYS}
+    readiness["audit_access_days"] = int(readiness["audit_access_days"])
+    return fetchone(
+        ctx.conn,
+        "UPDATE mint.intakes SET purpose = coalesce(purpose, 'MCP 서버 이용'),"
+        " data_grade = coalesce(data_grade, %s), allowed_resources = coalesce(allowed_resources,"
+        " '[]'::jsonb), provider = coalesce(provider, server_id),"
+        " requested_by = coalesce(requested_by, %s), owner_user_id = coalesce(owner_user_id, %s),"
+        " readiness = coalesce(readiness, %s::jsonb), data_return_terms = coalesce("
+        " data_return_terms, %s) WHERE id = %s AND instance_id = %s RETURNING *",
+        (DEFAULTS["data_grade"], user, user, json.dumps(readiness), DEFAULTS["data_return_terms"],
+         row["id"], ctx.instance_id),
+    )
+
+
 def force_reject(ctx: Context, intake_id: str, reason: str) -> str:
     """접수·검사 중을 포함해 어느 단계의 신청이든 반려한다."""
     require_root(ctx)

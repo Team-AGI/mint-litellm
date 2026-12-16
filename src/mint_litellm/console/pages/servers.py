@@ -15,7 +15,7 @@ from mint_litellm.console.core import Actor, page_actor, require_csrf
 from mint_litellm.console.labels import Status
 from mint_litellm.console.pages import intake_submission
 from mint_litellm.console.pages.common import act, person_label, person_names, server_display
-from mint_litellm.console.templating import local_time, render
+from mint_litellm.console.templating import is_root, local_time, render
 from mint_litellm.control import intake_checks, source_scan, stage2_config, usage_reader
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import AdminCode, AdminError, ControlError
@@ -1204,8 +1204,9 @@ def intake_page(
                           " jsonb_array_elements_text(team_ids) AS t"
                           " WHERE instance_id = %s AND gone_at IS NULL GROUP BY t ORDER BY 2",
                           (actor.instance,)),
-        "default_target": "" if intake.get("source") == "operator" else (
-            intake.get("owner_user_id") or intake.get("requested_by") or ""),
+        "default_target": "" if intake.get("source") == "operator" and not is_root(actor) else (
+            intake.get("owner_user_id") or intake.get("requested_by")
+            or (actor.ctx.operator.user_id if is_root(actor) else "")),
         "progress": intake_progress(intake, lacking, checks, hold is not None, cause is not None,
                                  len(seen)),
         "cause": cause,

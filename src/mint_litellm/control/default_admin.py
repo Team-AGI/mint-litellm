@@ -1,6 +1,6 @@
-"""설치 직후 기본 관리자(root, admin1~3)를 LiteLLM 사용자로 만든다. ``mint.sh up``이 실행한다.
+"""설치 직후 기본 관리자(root)를 LiteLLM 사용자로 만든다. ``mint.sh up``이 실행한다.
 
-기본 비밀번호는 root는 ``rootroot``, admin1~3은 ``adminadmin``이다(LiteLLM 최소 길이 8자).
+기본 비밀번호는 12자이다(LiteLLM 최소 길이 8자).
 LiteLLM 화면과 MINT 화면에 같은 값으로 로그인하며, 기본값으로 로그인하면 콘솔이 바꾸라고 알린다.
 
 LiteLLM은 /user/new에 비밀번호를 받지 않고, 관리자가 정한 비밀번호에는 재설정을 강제하며,
@@ -18,23 +18,25 @@ import urllib.request
 from typing import Any
 
 # 공개된 기본값(아이디, 비밀번호). 첫 로그인 뒤 콘솔에서 바꾼다.
-ACCOUNTS: tuple[tuple[str, str], ...] = (
-    ("root", "rootroot"), ("admin1", "adminadmin"), ("admin2", "adminadmin"),
-    ("admin3", "adminadmin"),
-)
-DEFAULTS = dict(ACCOUNTS)
+ROOT_PASSWORD = "rootrootroot"
+ACCOUNTS = (("root", ROOT_PASSWORD),)
+# 기존 설치의 기본값도 최초 변경 안내 대상으로 유지한다.
+_LEGACY = {"root": "rootroot", **{f"admin{i}": "adminadmin" for i in range(1, 4)}}
 
 
 def is_default(username: str, password: str) -> bool:
     """기본 계정을 기본 비밀번호 그대로 쓰는가(첫 접속 변경 알림용)."""
-    return DEFAULTS.get(username.strip().lower()) == password
+    user = username.strip().lower()
+    return (user == "root" and password == ROOT_PASSWORD) or _LEGACY.get(user) == password
 
 
 def _call(
     base: str, path: str, body: dict | None, key: str, method: str = "POST"
 ) -> tuple[int, Any]:
     request = urllib.request.Request(
-        base + path, None if body is None else json.dumps(body).encode(), method=method,
+        base + path,
+        None if body is None else json.dumps(body).encode(),
+        method=method,
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
     )
     try:
@@ -58,19 +60,23 @@ def _finish(base: str, user: str, temporary: str, final: str) -> None:
     if session is None:
         raise RuntimeError(f"{user}: 임시 비밀번호로 로그인하지 못했습니다.")
     status, _ = _call(
-        base, "/user/password/change", {"current_password": temporary, "new_password": final},
+        base,
+        "/user/password/change",
+        {"current_password": temporary, "new_password": final},
         session,
     )
     if status != 200:
         raise RuntimeError(f"{user}: 기본 비밀번호로 바꾸지 못했습니다(HTTP {status}).")
 
 
-def ensure(base: str, master_key: str, user: str = "root", password: str = "rootroot") -> str:
+def ensure(base: str, master_key: str, user: str = "root", password: str = ROOT_PASSWORD) -> str:
     """``created`` | ``completed`` | ``exists``. 실패하면 RuntimeError."""
     final = password
     temporary = final + "0"  # 변경 규칙(현재와 달라야 함) 때문에 거치는 값
     status, body = _call(base, "/user/info?user_id=" + user, None, master_key, "GET")
     if status == 200 and (body or {}).get("user_info"):
+        if body["user_info"].get("password_reset_required") is not True:
+            return "exists"
         if _login_key(base, user, temporary) is None:
             return "exists"
         _finish(base, user, temporary, final)
@@ -78,9 +84,9 @@ def ensure(base: str, master_key: str, user: str = "root", password: str = "root
     if status not in (200, 400, 404):
         raise RuntimeError(f"LiteLLM 사용자 조회 실패(HTTP {status}).")
     status, _ = _call(
-        base, "/user/new",
-        {"user_id": user, "user_email": user, "user_role": "proxy_admin",
-         "auto_create_key": False},
+        base,
+        "/user/new",
+        {"user_id": user, "user_email": user, "user_role": "proxy_admin", "auto_create_key": False},
         master_key,
     )
     if status != 200:

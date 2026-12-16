@@ -112,3 +112,18 @@ def test_a_failed_check_waits_for_the_admin_decision(world):
     intake = add_intake(world, status="failed", result="fail", server="srv-ok")
     html = world.session_client("admin").get(f"/intakes/{intake}").text
     assert 'name="decision" value="approve"' in html and 'value="reject"' in html
+
+
+def test_root_reviews_while_checks_are_running_and_when_provider_is_restricted(world, monkeypatch):
+    monkeypatch.setenv("MINT_REQUIRE_PROVIDER_ALLOWLIST", "1")
+    admin = world.session_client("admin")
+    pending = add_intake(world, status="received", server="srv-ok")
+    failed = add_intake(world, status="failed", url_blocked=True)
+    assert 'id="decision"' not in admin.get(f"/intakes/{pending}").text
+    assert 'disabled title="제공자를' in admin.get(f"/intakes/{failed}").text
+    world.query("UPDATE mint.settings SET root_operators = ARRAY['root', 'admin']")
+    for identifier in (pending, failed):
+        html = admin.get(f"/intakes/{identifier}").text
+        form = html.split('id="decision"')[1].split("</form>")[0]
+        assert 'value="approve"' in form and "disabled" not in form
+        assert 'name="scope_id"' in form and "human-9" in form
