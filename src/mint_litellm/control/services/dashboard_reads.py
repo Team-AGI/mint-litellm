@@ -11,6 +11,7 @@ import psycopg
 
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.services.reads import ERROR_RESULT, LEDGER_ACTOR
+from mint_litellm.endpoint.evidence import PROOF_MAX_AGE
 
 # 기간 이름 → 시간 수
 HOURS = {"1h": 1, "24h": 24, "7d": 168, "30d": 720}
@@ -202,10 +203,11 @@ def endpoint_coverage(conn: psycopg.Connection, instance: str) -> dict[str, int]
         fetchone(
             conn,
             "SELECT count(*) FILTER (WHERE install_mode = 'managed'"
-            " AND verified_at IS NOT NULL AND policy_match) AS managed, count(*) AS total"
+            " AND verified_at >= now() - %s::interval AND policy_match) AS managed,"
+            " count(*) AS total"
             " FROM mint.endpoint_installs WHERE instance_id = %s AND revoked_at IS NULL"
             " AND install_mode IN ('managed', 'user', 'removed')",
-            (instance,),
+            (PROOF_MAX_AGE, instance),
         )
         or {}
     )

@@ -365,3 +365,12 @@ def test_a_self_report_alone_is_not_counted_as_applied_and_the_reason_is_localiz
     assert "only-report" in page and "관리형 보고" in page
     assert "정책 불일치" in page and "인증서 확인 실패" in page
     assert "only-report" not in admin.get("/endpoints?tab=installs&state=applied").text
+
+
+def test_an_expired_device_proof_is_not_renewed_by_a_recent_report(fleet, world):
+    world.query(
+        "UPDATE mint.endpoint_installs SET verified_at = now() - interval '2 days'"
+        " WHERE user_id = 'ok-1'"
+    )
+    page = fleet.get("/endpoints?tab=installs&state=unapplied").text
+    assert "ok-1" in page and "관리형 보고" in page

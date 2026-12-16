@@ -167,7 +167,7 @@ NOW = datetime(2030, 1, 10, 12, tzinfo=UTC)
 
 
 def timed(mode, reported_hours_ago=1, expires_in_days=60):
-    return {**row(mode), "now": NOW,
+    return {**row(mode), "now": NOW, "verified_at": NOW if mode == "managed" else None,
             "reported_at": None if reported_hours_ago is None
             else NOW - timedelta(hours=reported_hours_ago),
             "expires_at": None if expires_in_days is None
@@ -461,3 +461,10 @@ def test_self_report_and_mismatched_policy_remain_unverified():
     for item in (unconfirmed, mismatch):
         assert "endpoint_unmanaged:mint-kit-a" in endpoint_posture.findings([item], {})
     assert not endpoint_posture.findings([mismatch | {"policy_match": True}], {})
+
+
+def test_fresh_user_report_does_not_extend_the_last_managed_proof():
+    current = timed("managed")
+    assert endpoint_posture.findings([current], {}) == {}
+    current["verified_at"] = NOW - endpoint_posture.PROOF_MAX_AGE - timedelta(seconds=1)
+    assert list(endpoint_posture.findings([current], {})) == ["endpoint_unmanaged:mint-kit-a"]

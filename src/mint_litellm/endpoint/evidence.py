@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field
 InstallFailure = Literal[
     "certificate", "permission", "policy", "connection", "credential", "report", "install"
 ]
+# 사용자 권한 보고가 이어져도 관리자 권한의 증명을 연장하지 않는다.
+PROOF_MAX_AGE = timedelta(hours=24)
 HEX = r"^[0-9a-f]{64}$"
 
 

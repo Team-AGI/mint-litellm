@@ -49,6 +49,7 @@ import psycopg
 
 from mint_litellm.control import alerts, endpoint_kits
 from mint_litellm.control.db.connection import fetchall
+from mint_litellm.endpoint.evidence import PROOF_MAX_AGE
 from mint_litellm.endpoint.remediation import LIVE
 from mint_litellm.types.events import AlertKind
 
@@ -118,9 +119,14 @@ def findings(
             wanted[f"{kind}:{row['key_alias']}"] = (
                 kind, "medium", {**who, "reason": row["update_error"]}
             )
+        verified = row.get("verified_at")
         if row["install_mode"] == "user" or (
             row["install_mode"] == "managed"
-            and (not row.get("verified_at") or row.get("policy_match") is not True)
+            and (
+                not verified
+                or (now is not None and now - verified > PROOF_MAX_AGE)
+                or row.get("policy_match") is not True
+            )
         ):
             kind = AlertKind.ENDPOINT_UNMANAGED.value
             untrusted = {"hook_trust": "untrusted"} if row.get("hook_trust") == "untrusted" else {}

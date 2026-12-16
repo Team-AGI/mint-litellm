@@ -20,6 +20,7 @@ from mint_litellm.control.litellm_write import (
     MCP_ALIAS_PREFIX,
     LiteLLMKitKeys,
 )
+from mint_litellm.endpoint.evidence import PROOF_MAX_AGE
 
 LIST_LIMIT = 200
 INVENTORY_LIMIT = 2000
@@ -194,7 +195,8 @@ def local_mcp_inventory(conn: psycopg.Connection, instance_id: str) -> list[dict
     """
     rows = fetchall(
         conn,
-        "SELECT i.user_id, i.key_alias, i.install_mode, i.reported_at, i.verified_at,"
+        "SELECT i.user_id, i.key_alias, i.install_mode, i.reported_at,"
+        " CASE WHEN i.verified_at >= now() - %s::interval THEN i.verified_at END AS verified_at,"
         " x.item ->> 'harness' AS harness, x.item ->> 'name' AS name, x.item ->> 'kind' AS kind,"
         " x.item ->> 'target' AS target, x.item ->> 'package' AS package,"
         " x.item ->> 'first_seen' AS first_seen,"
@@ -206,7 +208,7 @@ def local_mcp_inventory(conn: psycopg.Connection, instance_id: str) -> list[dict
         " WHERE i.instance_id = %s AND i.revoked_at IS NULL"
         " AND i.install_mode IN ('managed', 'user')"
         " ORDER BY x.item ->> 'name', i.user_id, i.key_alias LIMIT %s",
-        (instance_id, INVENTORY_LIMIT),
+        (PROOF_MAX_AGE, instance_id, INVENTORY_LIMIT),
     )
     same: dict[tuple, set[str]] = {}
     for row in rows:
@@ -235,14 +237,15 @@ def installs(
         "SELECT user_id, team_id, issued_at, revoked_at, install_mode, kit_version,"
         " claude_version, mcp_servers, processes, outside_processes, reported_at, expires_at,"
         " update_error, key_alias, host, os, ai_clients, plaintext_keys, scan_errors,"
-        " verified_at, policy_match, install_failure,"
+        " CASE WHEN verified_at >= now() - %s::interval THEN verified_at END AS verified_at,"
+        " policy_match, install_failure,"
         " offline_calls,"
         " paused_at, paused_by, pause_gen, paused_ack, paused_ack_at, reconnect_requested,"
         " mcp_key_alias IS NOT NULL AS gateway"
         " FROM mint.endpoint_installs"
         " WHERE instance_id = %s AND (%s::text IS NULL OR user_id = %s)"
         " ORDER BY issued_at DESC LIMIT %s",
-        (instance_id, user_id, user_id, LIST_LIMIT),
+        (PROOF_MAX_AGE, instance_id, user_id, user_id, LIST_LIMIT),
     )
     for row in rows:
         row["state"] = "revoked" if row["revoked_at"] else row["install_mode"] or "pending"
