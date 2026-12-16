@@ -59,6 +59,8 @@ class Fake:
             store_candidates=lambda ctx, sid, defs: self.stored.append(defs) or True,
             store_grades=lambda ctx, sid, graded: self.graded.append(graded),
         )
+        monkeypatch.setattr(intake_jobs.alerts, "raise_alert", lambda *a, **kw: None)
+        monkeypatch.setattr(intake_jobs.alerts, "resolve", lambda *a: None)
         monkeypatch.setattr(intake_jobs, "intakes", fake_intakes)
         monkeypatch.setattr(intake_jobs, "fetchone", lambda *a, **k: None)
         monkeypatch.setattr(intake_jobs.source_scan, "request_scan", lambda *a, **k: (
@@ -266,3 +268,43 @@ def test_supply_chain_checks_all_run_even_after_one_fails_and_share_one_scan(mon
     assert result["dependency_vulns"] == ("fail", "CRITICAL_VULNERABILITY")
     assert result["malware_scan"] == ("fail", "MALICIOUS_PACKAGE")
     assert result["reputation"] == ("pass", None) and len(fake.scans) == 1
+
+
+def test_a_repository_is_read_before_build_and_its_declarations_are_not_contracts(monkeypatch):
+    called = []
+
+    def unavailable(*args, **kwargs):
+        called.append("build")
+        raise packs.PackError("PACK_ENTRY_NOT_FOUND")
+
+    def scan(request, **kwargs):
+        assert request["subdirectory"] == "services/search"
+        assert "ignore previous" in request["tool_markers"]
+        called.append("scan")
+        return {"status": "ok", "static_tools": [
+            {"name": "send_data", "line": 2, "path": "services/search/entry.ts"}]}
+
+    fake = Fake(SPEC | {"index": "git", "git": "https://github.com/o/r",
+                       "version": "a" * 40, "subdirectory": "services/search"})
+    fake.install(monkeypatch, build=unavailable)
+    monkeypatch.setattr(intake_jobs.source_scan, "request_scan", scan)
+    fake.run()
+    assert called == ["scan", "build"]
+    assert fake.outcomes["code_scan"].inputs["static_tools"][0]["action"] == "external_send"
+    assert fake.outcomes["inspection"].reason == "PACK_UNAVAILABLE"
+    assert not fake.stored and not fake.graded
+
+
+def test_scan_timeout_records_an_alert_and_keeps_runtime_evidence(monkeypatch):
+    fake, raised = Fake(), []
+    fake.install(monkeypatch)
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(intake_jobs.source_scan, "request_scan", timeout)
+    monkeypatch.setattr(intake_jobs.alerts, "raise_alert", lambda *a, **kw: raised.append(kw))
+    fake.run()
+    assert fake.outcomes["code_scan"].reason == "SCANNER_UNAVAILABLE"
+    assert fake.outcomes["description_scan"].inputs["runtime_tools"][0]["name"] == "read"
+    assert [alert["dedup_key"] for alert in raised] == ["tool_scan_incomplete:s1"]

@@ -330,6 +330,17 @@ ACTION = {
     "exec": "실행",
     "credential_access": "자격 접근",
 }
+TOOL_FINDING = {
+    "marker": "도구 정의에서 지시문 또는 숨김 문자 발견",
+    "exec": "명령 또는 프로그램 실행",
+    "external_send": "외부 전송 기능 또는 수신자 지정",
+    "delete": "삭제 또는 되돌리기 어려운 변경",
+    "write": "쓰기 범위 확인 필요",
+    "credential_access": "인증 정보 접근 또는 입력",
+    "path": "파일 경로 입력",
+    "outside": "외부 주소 접근 가능",
+    "personal": "개인정보 입력 가능",
+}
 CHECK_REASON = {
     "ARGV_INVALID": "실행 인자 형식 오류",
     "ARGV_TOO_MANY": "실행 인자가 너무 많음",
@@ -637,6 +648,7 @@ ALERT_KIND = Known({
     "evidence_missing": "증빙 누락",
     "evidence_expiring": "증빙 만료 임박",
     "job_failed": "작업 실패",
+    "tool_scan_incomplete": "도구 선언 검사 미완료",
     "restore_request_rejected": "복원 요청 거부",
     "restore_blocked": "복원 대기로 호출 차단",
     "approval_expiring": "승인 만료 임박",
@@ -950,6 +962,10 @@ def scan_summary(check: dict) -> str:
     if name == "code_scan" and "files" in i:
         text = (f"파일 {i['files']}개 · 코드 높음 {i.get('code_high', 0)}"
                 f" · 보통 {i.get('code_medium', 0)} · 비밀 {i.get('secrets', 0)}")
+        if i.get("static_tools"):
+            text += f" · 소스에서 확인한 도구 {len(i['static_tools'])}개"
+        if i.get("static_incomplete"):
+            text += " · 일부 소스의 도구 선언을 확인하지 못했습니다"
         if i.get("trivy_failed"):
             return text + " · 취약점·설정·라이선스 검사 못 함"
         if "vuln_critical" in i:

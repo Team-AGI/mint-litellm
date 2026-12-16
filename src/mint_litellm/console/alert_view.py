@@ -104,6 +104,7 @@ SUMMARY = {
     "evidence_missing": "서버 {server_id}에 필수 증빙이 없습니다.",
     "evidence_expiring": "서버 {server_id}의 증빙이 곧 만료됩니다.",
     "job_failed": "작업이 실패했습니다. 대상 {target_ref}",
+    "tool_scan_incomplete": "서버 {server_id}의 도구 선언을 모두 읽지 못했습니다.",
     "restore_request_rejected": "복원 요청을 거부했습니다.",
     "restore_blocked": "복원이 끝나기 전까지 호출을 차단합니다.",
     "approval_expiring": "승인이 곧 만료됩니다.",
@@ -149,7 +150,7 @@ TIME_KEYS = ("valid_until", "expires_at", "deadline_at")
 OPERATIONAL = frozenset({
     "operational_check", "litellm_unreachable", "control_key_mismatch", "enforcement_unverified",
     "siem_forward_failing", "export_failed", "job_failed", "vuln_feed_unreachable",
-    "dep_graph_unreachable", "endpoint_kit_not_ready",
+    "dep_graph_unreachable", "endpoint_kit_not_ready", "tool_scan_incomplete",
 })
 CHECK = {"litellm": "LiteLLM 연결", "key": "제어 키", "guardrail": "가드레일 등록",
          "disk": "내보내기 디스크"}

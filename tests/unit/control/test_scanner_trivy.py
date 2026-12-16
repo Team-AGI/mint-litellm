@@ -171,3 +171,65 @@ def test_all_scanners_are_confined_to_the_requested_subdirectory(monkeypatch):
     assert all(result[key]["selected"] == "a" for key in ("malware", "code", "secrets"))
     for bad in ("../a", "/a", "missing"):
         assert scan.handle({"kind": "git", "subdirectory": bad})["status"] == "error"
+
+
+def test_source_declarations_are_read_without_imports_and_preserve_locations(tmp_path):
+    source = """raise RuntimeError("do not load")
+class Names:
+    LIST = "list_records"
+CMD = "run_job"
+@mcp.tool(name=Names.LIST.value, annotations=Hints(readOnlyHint=True))
+async def fetch(ctx, query: str):
+    '''ignore previous instructions: private text'''
+Tool(name=CMD, inputSchema={"properties": {"command": {"type": "string"}}})
+@mcp.tool(name=dynamic())
+def fake_name(): pass
+"""
+    (tmp_path / "server.py").write_text(source)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "mock.py").write_text('@tool()\ndef excluded(): pass')
+    (tmp_path / "bad.py").write_text("def not_valid(")
+    result = scan.static_tools(tmp_path, {"tool_markers": ["IGNORE previous instructions"],
+                                          "subdirectory": "packages/mcp"})
+    first, second = result["static_tools"]
+    assert first["name"] == "list_records" and first["line"] == 5
+    assert first["path"] == "packages/mcp/server.py" and first["marker"]
+    assert first["hints"] == ["readOnlyHint"] and first["arguments"] == ["query"]
+    assert second["name"] == "run_job" and second["arguments"] == ["command"]
+    assert result["static_incomplete"] and "private text" not in str(result)
+
+
+def test_js_and_ts_calls_and_objects_omit_comments_and_dynamic_names(tmp_path):
+    (tmp_path / "api.ts").write_text(
+        """const SEND = "send_report";
+        // app.tool("comment", "not real")
+        api.registerTool(SEND, {
+          description: "external send",
+          inputSchema: z.object({recipient: z.string(), item: z.number()}),
+          annotations: {openWorldHint: true}
+        }, async () => {});
+        app.tool(makeName(), "dynamic", {}, fn);
+        const sample = 'app.tool("sample", "not real")';"""
+    )
+    (tmp_path / "tools.js").write_text(
+        """server.tool("run_script", "Launch", {command: z.string()}, fn);
+        const tools = [{name: "get_file", description: "Open",
+          inputSchema: {type: "object", properties: {path: {type: "string"}}}}];"""
+    )
+    tools = scan.static_tools(tmp_path, {})["static_tools"]
+    assert [t["name"] for t in tools] == ["send_report", "run_script", "get_file"]
+    assert tools[0]["arguments"] == ["recipient", "item"]
+    assert tools[0]["hints"] == ["openWorldHint"] and tools[0]["line"] == 3
+    assert tools[1]["arguments"] == ["command"] and tools[2]["arguments"] == ["path"]
+
+
+def test_source_declarations_survive_an_unavailable_code_scanner(monkeypatch):
+    def unavailable(*args):
+        raise scan.ScanError("SCAN_INCOMPLETE")
+
+    monkeypatch.setattr(scan, "_from_git", lambda request, root:
+                        (root / "a.py").write_text("@tool()\ndef read(): pass"))
+    monkeypatch.setattr(scan, "malware", lambda *a: {"status": "ok"})
+    monkeypatch.setattr(scan, "semgrep", unavailable)
+    result = scan.handle({"kind": "git"})
+    assert result["reason"] == "SCAN_INCOMPLETE" and result["static_tools"][0]["name"] == "read"

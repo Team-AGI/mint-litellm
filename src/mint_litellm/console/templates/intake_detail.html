@@ -70,6 +70,7 @@
 {% set evidence_action = '/intakes/' ~ i.id ~ '/evidence' %}{% include "_evidence.html" %}
 {% else %}
 {% include "_intake_checks.html" %}
+{% include "_intake_tool_review.html" %}
 <h2>도구와 위험 등급</h2>
 {% if tools %}
 <table><thead><tr><th>도구</th><th>위험 등급</th><th>동작 유형</th><th>상태</th><th>호출</th><th>차단</th><th>제어</th><th></th></tr></thead><tbody>
@@ -79,6 +80,7 @@
 <table><thead><tr><th>발견된 도구</th><th>호출</th><th>차단</th></tr></thead><tbody>
 {% for t in seen %}<tr><td>{{ t.tool }}</td><td>{{ t.calls }}</td><td>{{ t.blocked }}</td></tr>{% endfor %}
 </tbody></table>
+{% elif static_tools %}<p class="muted">실행 시 제공되는 도구 목록은 아직 확인하지 못했습니다.</p>
 {% else %}<p class="muted">산정된 도구가 없습니다.</p>{% endif %}
 {% endif %}
 </div>

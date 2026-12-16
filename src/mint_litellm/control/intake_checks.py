@@ -22,6 +22,7 @@ from mint_litellm.control.db.connection import fetchone
 from mint_litellm.control.litellm_admin import LiteLLMError
 from mint_litellm.control.litellm_control import ResponseTooLarge, ResponseTooSlow
 from mint_litellm.control.packs import PackError
+from mint_litellm.plugin.policy.provisional import infer
 from mint_litellm.types.exec_contract import ExecContract, FileAccess, NpmRef, PackRef, WinPackRef
 
 CHECKS = (
@@ -40,12 +41,12 @@ LOCAL_CHECKS = (
     "exec_shape",
     "pack_build",
     "inspection",
+    "code_scan",  # 실행 목록의 설명 검사에 실패해도 소스 선언과 위치를 보존한다.
     "description_scan",
     "risk_grade",
     "termination_readiness",
-    # 공급망 검사는 끝에 둔다. 심각 취약점(실패)이 앞의 도구 검사를 건너뛰게 하지 않는다.
+    # 나머지 공급망 검사는 도구 검사 뒤에 둔다.
     "sbom",
-    "code_scan",
     "dependency_vulns",
     "malware_scan",
     "reputation",
@@ -454,6 +455,101 @@ def _decoded(text: str) -> list[str]:
     return found
 
 
+_LEVELS = ("low", "medium", "high", "critical")
+_REVIEW_RULES = {
+    "marker": ("POL-I-04",),
+    "exec": ("POL-E-13", "POL-I-08"),
+    "external_send": ("POL-E-07", "POL-E-08"),
+    "delete": ("POL-I-10", "POL-E-20"),
+    "write": ("POL-I-03",),
+    "credential_access": ("POL-E-05", "POL-E-28"),
+    "path": ("POL-E-09",),
+    "outside": ("POL-E-07",),
+    "personal": ("POL-I-02", "POL-E-05"),
+}
+
+
+def tool_review(
+    name: str, arguments: list, hints: dict, marker: bool, description: str = ""
+) -> dict:
+    """심사용 추정치다. 실행 시 적용할 계약과 허용 목록에는 쓰지 않는다."""
+    arguments = [a for a in arguments if isinstance(a, str)]
+    keys = {a.casefold() for a in arguments}
+    inferred = infer(name, description, arguments)
+    actions = {inferred.action_type}
+    if hints.get("destructiveHint") is True:
+        actions.add("delete")
+    if keys & {"command", "script", "cmd", "shell", "code", "expression"}:
+        actions.add("exec")
+    if keys & {"password", "token", "secret", "credential", "api_key", "apikey"}:
+        actions.add("credential_access")
+    if keys & {"recipient", "webhook", "to_address"}:
+        actions.add("external_send")
+    if keys & {"url", "uri", "host", "endpoint"} or hints.get("openWorldHint") is True:
+        actions.add("outside")
+    if keys & {"path", "file", "filename", "filepath", "folder", "directory"}:
+        actions.add("path")
+    if keys & {"email", "phone", "passport", "ssn", "customer"}:
+        actions.add("personal")
+    if marker:
+        actions.add("marker")
+    priority = ("credential_access", "exec", "external_send", "delete", "write", "read")
+    action = next(a for a in priority if a in actions)
+    risk = (
+        "critical"
+        if marker or "credential_access" in actions
+        else "high"
+        if actions.intersection(("exec", "external_send", "delete", "personal"))
+        else inferred.risk_grade
+    )
+    return {
+        "name": name,
+        "action": action,
+        "risk": risk,
+        "arguments": sorted(a for a in arguments if re.fullmatch(r"[\w.-]{1,128}", a))[:32],
+        "findings": [
+            {"code": code, "policies": list(policies), "violation": code == "marker"}
+            for code, policies in _REVIEW_RULES.items()
+            if code in actions
+        ],
+    }
+
+
+def static_reviews(declarations: list) -> list[dict]:
+    """같은 이름의 선언은 가장 높은 위험 등급과 각 선언의 발견 내용을 함께 보여 준다."""
+    reviews = {}
+    for item in declarations[:200]:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not re.fullmatch(
+            r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", name
+        ):
+            continue
+        if not isinstance(item.get("line"), int) or not isinstance(item.get("path"), str):
+            continue
+        args, hints = item.get("arguments", []), item.get("hints", [])
+        if not isinstance(args, list) or not isinstance(hints, list):
+            continue
+        review = tool_review(
+            name, args, {k: True for k in hints if isinstance(k, str)}, item.get("marker") is True
+        )
+        review.update(
+            path=item["path"][:512],
+            line=item["line"],
+            duplicates=0,
+            description_sha256=item.get("description_sha256"),
+        )
+        old = reviews.get(name)
+        if old:
+            if _LEVELS.index(old["risk"]) >= _LEVELS.index(review["risk"]):
+                old, review = review, old
+            review["duplicates"] += old["duplicates"] + 1
+            review["findings"].extend(f for f in old["findings"] if f not in review["findings"])
+        reviews[name] = review
+    return list(reviews.values())
+
+
 def description_scan(defs: list[dict] | None, data: PolicyData | None) -> Outcome:
     """도구 정의 전체(이름·설명·스키마·annotations)의 문자열에서 지시문 표지를 찾는다.
 
@@ -461,24 +557,48 @@ def description_scan(defs: list[dict] | None, data: PolicyData | None) -> Outcom
     한국어 표지를 찾고, 숨김 문자가 있는 것 자체도 표지로 센다.
     """
     method = "scan:description_markers"
-    if data is None:
-        return _done("description_scan",
-                     Outcome("indeterminate", "POLICY_DATA_UNAVAILABLE", method))
     if not defs:
-        return _done("description_scan", Outcome("indeterminate", "NO_DEFINITIONS", method))
-    markers = [_normalized(m) for m in (*data.markers, *BUILTIN_MARKERS)]
+        reason = "NO_DEFINITIONS" if data else "POLICY_DATA_UNAVAILABLE"
+        return _done("description_scan", Outcome("indeterminate", reason, method))
+    markers = [_normalized(m) for m in (*(data.markers if data else ()), *BUILTIN_MARKERS)]
     hits = hidden = scanned = 0
+    reviews = []
     for d in defs:
         # 이름·설명·입력/출력 스키마·annotations의 모든 문자열(도구 정의 전체)
         raw = "\n".join(_strings(d))
         scanned += len(raw)
-        hidden += len(_HIDDEN.findall(raw))
+        invisible = len(_HIDDEN.findall(raw))
+        hidden += invisible
         plain = [raw, *_decoded(raw)]
         texts = [_normalized(t) for t in plain] + [_normalized(t, strip_markup=True) for t in plain]
-        hits += sum(1 for m in markers if any(m in t for t in texts))
+        count = sum(1 for m in markers if any(m in t for t in texts))
+        hits += count
+        if isinstance(d.get("name"), str):
+            schema, hints = d.get("input_schema"), d.get("annotations")
+            props = schema.get("properties") if isinstance(schema, dict) else None
+            description = d.get("description")
+            text = description if isinstance(description, str) else ""
+            review = tool_review(
+                d["name"],
+                list(props) if isinstance(props, dict) else [],
+                hints if isinstance(hints, dict) else {},
+                bool(count or invisible),
+                text,
+            )
+            review["description_sha256"] = sha256_hex(text.strip())
+            reviews.append(review)
+    if data is None:
+        return Outcome("indeterminate", "POLICY_DATA_UNAVAILABLE", method,
+                       {"runtime_tools": reviews})
     hits += 1 if hidden else 0
-    inputs = {"tools": len(defs), "chars": scanned, "hits": hits, "hidden_chars": hidden,
-              "markers_sha256": data.sha256}
+    inputs = {
+        "tools": len(defs),
+        "chars": scanned,
+        "hits": hits,
+        "hidden_chars": hidden,
+        "markers_sha256": data.sha256,
+        "runtime_tools": reviews,
+    }
     if hits:
         return _done("description_scan", Outcome("fail", "MARKER_HIT", method, inputs))
     return _done("description_scan", Outcome("pass", None, method, inputs))

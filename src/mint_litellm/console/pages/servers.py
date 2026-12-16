@@ -1051,6 +1051,40 @@ def tool_calls(tools: list[dict], seen: list[dict], counted: bool) -> list[dict]
                     "note": "계약 밖", "extra": True} for t in seen if t["tool"] not in known]
 
 
+def review_tools(checks: list[dict]) -> tuple[list[dict], list[dict]]:
+    """실행 목록과 소스 선언은 출처를 분리하고, 비교할 수 있는 항목만 대조한다."""
+    by = {c["check"]: c.get("inputs") or {} for c in checks}
+    static = by.get("code_scan", {}).get("static_tools", [])
+    actual = by.get("description_scan", {}).get("runtime_tools", [])
+    runtime = {tool["name"]: tool for tool in actual}
+    declared = {tool["name"] for tool in static}
+
+    def state(tool: dict) -> str:
+        if not actual:
+            return "실행 목록 미확인"
+        other = runtime.get(tool["name"])
+        if not other:
+            return "소스에서만 확인"
+        if tool.get("arguments") != other.get("arguments"):
+            return "입력 이름 차이"
+        if tool.get("description_sha256") != other.get("description_sha256"):
+            return "설명 차이"
+        return "이름·설명·입력 이름 일치"
+
+    return (
+        [dict(tool, comparison=state(tool)) for tool in static],
+        [
+            dict(
+                tool,
+                comparison="실행 목록에서만 확인"
+                if static and tool["name"] not in declared
+                else "",
+            )
+            for tool in actual
+        ],
+    )
+
+
 def intake_page(
     request: Request,
     actor: Actor,
@@ -1090,10 +1124,13 @@ def intake_page(
     evidence = evidence_service.show(actor.ctx, "intake", intake_id)
     needed = [e for e in evidence if e["gate"] == "approve"]
     lacking = [e["label"] for e in needed if e["state"] in ("missing", "expired")]
-    risk = {
-        g: sum(1 for t in tools if t["risk_grade"] == g)
-        for g in ("low", "medium", "high", "critical")
-    }
+    static_tools, runtime_tools = review_tools(checks)
+    levels = ("low", "medium", "high", "critical")
+    grades = {t["tool"]: t["risk_grade"] for t in tools if t["risk_grade"] in levels}
+    for tool in (*static_tools, *runtime_tools):
+        prior = grades.get(tool["name"], "low")
+        grades[tool["name"]] = max(prior, tool["risk"], key=levels.index)
+    risk = {g: sum(v == g for v in grades.values()) for g in levels}
     status_now = intake["status"]
     if actor.role == "viewer":
         next_step = None
@@ -1155,6 +1192,8 @@ def intake_page(
         "source": source_view(intake, checks, pack, url, provider_blocked)
         if tab == "source" else None,
         "stuck": stuck and {**stuck, "index": key_stage},
+        "static_tools": static_tools,
+        "runtime_tools": runtime_tools,
         "tool_rows": tool_calls(tools, seen, approved),
         "delivery": delivery,
         "seen": seen,

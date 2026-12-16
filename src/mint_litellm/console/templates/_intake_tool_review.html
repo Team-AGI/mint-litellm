@@ -1,0 +1,24 @@
+{% if static_tools or runtime_tools %}
+<h2>도구별 검사 근거</h2>
+<table>
+<thead><tr><th>도구</th><th>출처</th><th>예상 동작</th><th>예상 위험</th><th>발견 내용과 관련 정책</th></tr></thead>
+<tbody>
+{% for origin, rows in [('소스 선언', static_tools), ('실행 목록', runtime_tools)] %}
+{% for tool in rows %}
+<tr>
+  <td>{{ tool.name }}{% if tool.arguments %}<br><small>입력 항목 {{ tool.arguments | join }}</small>{% endif %}</td>
+  <td>{{ origin }}{% if tool.path %}<br>{{ tool.path }}:{{ tool.line }}{% endif %}
+    {% if tool.duplicates %}<br>같은 이름의 다른 선언 {{ tool.duplicates }}건{% endif %}
+    {% if tool.comparison %}<br><small>{{ tool.comparison }}</small>{% endif %}</td>
+  <td>{{ L.pick(L.ACTION, tool.action) }}</td>
+  <td>{{ L.pick(L.RISK, tool.risk) }}</td>
+  <td>{% for f in tool.findings %}
+    <div><span class="badge {{ 'error' if f.violation else 'off' }}">{{ '위반' if f.violation else '참고' }}</span>
+    {{ L.pick(L.TOOL_FINDING, f.code) }} · {{ f.policies | join }}</div>
+    {% else %}—{% endfor %}</td>
+</tr>
+{% endfor %}
+{% endfor %}
+</tbody>
+</table>
+{% endif %}

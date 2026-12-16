@@ -6,10 +6,12 @@ LiteLLM 읽기·쓰기는 모두 제어 평면 클라이언트(``JobContext.lite
 """
 
 import json
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from psycopg import Error as DatabaseError
 from psycopg.types.json import Jsonb
 
 from mint_litellm.control import alerts, inspection, packs, reputation, source_scan
@@ -429,6 +431,35 @@ def _run_local_checks(job: JobContext, ctx: Context, row: dict, attempt: int) ->
     scanned: dict | None = None  # 코드 검사 결과(악성 코드 검사가 같은 검사 결과를 쓴다)
     malicious: list[dict] = []
 
+    def scan() -> None:
+        nonlocal scanned
+        if scanned is not None:
+            return
+        request = source_scan.scan_request(spec, pack)
+        if request:
+            request["tool_markers"] = [*(data.markers if data else ()), *checks.BUILTIN_MARKERS]
+            try:
+                scanned = source_scan.request_scan(request, wait=job.checkpoint)
+            except (OSError, ValueError):
+                scanned = None
+            if not isinstance(scanned, dict):
+                scanned = {"status": "error", "reason": "SCANNER_UNAVAILABLE"}
+            key = f"tool_scan_incomplete:{server_id}"[:512]
+            try:
+                with transact(ctx):
+                    if scanned.get("static_incomplete") or (
+                        scanned.get("status") != "ok" and "static_tools" not in scanned
+                    ):
+                        alerts.raise_alert(
+                            job.conn, job.instance_id, kind="tool_scan_incomplete",
+                            severity="medium", dedup_key=key,
+                            subject={"server_id": server_id, "intake_id": str(row["id"])},
+                        )
+                    elif "static_tools" in scanned:
+                        alerts.resolve(job.conn, job.instance_id, key)
+            except DatabaseError:
+                logging.getLogger(__name__).warning("도구 선언 검사 경보 기록 실패")
+
     def flush() -> None:
         bound = intakes.contract_binding(job.conn, job.instance_id, server_id)
         for pending_name, pending_out in pending:
@@ -449,6 +480,9 @@ def _run_local_checks(job: JobContext, ctx: Context, row: dict, attempt: int) ->
             if done["result"] == "fail" and name not in checks.SUPPLY_CHECKS:
                 return
             continue
+        if name in ("pack_build", "inspection"):
+            # 저장소는 묶음 빌드 전에, 휠은 빌드 뒤 최초 실행 전에 읽는다.
+            scan()
         if resolving and name in ("exec_shape", "pack_build"):
             out = checks.Outcome("indeterminate", "REPOSITORY_PENDING", "repository:resolve")
         elif name == "exec_shape":
@@ -492,9 +526,7 @@ def _run_local_checks(job: JobContext, ctx: Context, row: dict, attempt: int) ->
                 inventory = source_scan.npm_inventory(spec)
             out = source_scan.sbom_outcome(pack and pack[1], inventory)
         elif name in ("code_scan", "malware_scan"):
-            request = source_scan.scan_request(spec, pack)
-            if scanned is None and request:
-                scanned = source_scan.request_scan(request, wait=job.checkpoint)
+            scan()
             out = (source_scan.code_outcome(scanned) if name == "code_scan"
                    else source_scan.malware_outcome(scanned, malicious))
         elif name == "dependency_vulns":

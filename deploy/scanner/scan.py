@@ -7,6 +7,7 @@
 결과: 같은 폴더의 result.json. 비밀 값과 코드 줄은 담지 않는다(규칙·파일·줄 번호만).
 """
 
+import ast
 import base64
 import hashlib
 import io
@@ -19,6 +20,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -317,11 +319,257 @@ def prepare_guarddog() -> None:
         pass
 
 
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
+_TOOL_HINTS = {"readOnlyHint", "destructiveHint", "openWorldHint"}
+_SKIP = {
+    ".git",
+    "venv",
+    ".venv",
+    "node_modules",
+    "test",
+    "tests",
+    "__tests__",
+    "examples",
+    "example",
+    "fixtures",
+    "docs",
+    "spec",
+    "specs",
+}
+_JS_TOKENS = re.compile(
+    r"""//[^\n]*|/\*[\s\S]*?(?:\*/|$)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"""
+    r"""`(?:\\.|[^`\\])*`|[A-Za-z_$][\w$]*|[^\s]"""
+)
+
+
+def _python_declarations(text: str):
+    """소스 트리에서 상수, 데코레이터, 명시적인 Tool 생성자만 읽는다."""
+    tree = ast.parse(text)
+    constants = {}
+    for block in [tree, *(item for item in tree.body if isinstance(item, ast.ClassDef))]:
+        prefix = "" if block is tree else block.name + "."
+        for item in block.body:
+            if isinstance(item, (ast.Assign, ast.AnnAssign)) and isinstance(
+                item.value, ast.Constant
+            ):
+                targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+                for target in targets:
+                    if isinstance(target, ast.Name) and isinstance(item.value.value, str):
+                        constants[prefix + target.id] = item.value.value
+
+    def literal(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name):
+            return constants.get(node.id)
+        if isinstance(node, ast.Attribute):
+            if node.attr == "value" and isinstance(node.value, ast.Attribute):
+                node = node.value
+            if isinstance(node.value, ast.Name):
+                return constants.get(node.value.id + "." + node.attr)
+        return None
+
+    def fields(node):
+        if isinstance(node, ast.Call):
+            return {k.arg: k.value for k in node.keywords}
+        if isinstance(node, ast.Dict):
+            return {literal(k): v for k, v in zip(node.keys, node.values, strict=True)}
+        return {}
+
+    def tag(node):
+        return getattr(node, "attr", None) or getattr(node, "id", None)
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            dec = next(
+                (
+                    d
+                    for d in node.decorator_list
+                    if tag(d.func if isinstance(d, ast.Call) else d) == "tool"
+                ),
+                None,
+            )
+            if dec is None:
+                continue
+            opts = fields(dec)
+            explicit = opts.get("name")
+            if explicit is None and isinstance(dec, ast.Call) and dec.args:
+                explicit = dec.args[0]
+            name = literal(explicit) if explicit is not None else node.name
+            line = dec.lineno
+            description = literal(opts.get("description")) or ast.get_docstring(node) or ""
+            args = [
+                arg.arg
+                for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
+                if arg.arg not in {"self", "cls", "ctx", "context"}
+                and tag(arg.annotation) != "Context"
+            ]
+        elif isinstance(node, ast.Call) and tag(node.func) == "Tool":
+            opts = fields(node)
+            name, line = literal(opts.get("name")), node.lineno
+            description = literal(opts.get("description")) or ""
+            args = list(fields(fields(opts.get("inputSchema")).get("properties")))
+        else:
+            continue
+        hints = [
+            k
+            for k, v in fields(opts.get("annotations")).items()
+            if k in _TOOL_HINTS and isinstance(v, ast.Constant) and v.value is True
+        ]
+        yield name, line, description, args, hints
+
+
+def _js_declarations(text: str):
+    """리터럴과 상수 이름만 읽는다. 문자열·주석 속 코드와 동적 이름은 제외한다."""
+    tokens, lines = [], []
+    line = 1
+    previous = 0
+    for match in _JS_TOKENS.finditer(text):
+        value = match.group()
+        line += text.count("\n", previous, match.start())
+        previous = match.start()
+        if not value.startswith(("//", "/*")):
+            tokens.append(value)
+            lines.append(line)
+
+    def quoted(value):
+        if value and value[0] in "'\"`" and len(value) > 1 and "${" not in value:
+            return value[1:-1].replace("\\n", "\n")
+        return None
+
+    constants = {
+        tokens[i + 1]: quoted(tokens[i + 3])
+        for i in range(len(tokens) - 3)
+        if tokens[i] == "const" and tokens[i + 2] == "="
+    }
+
+    def literal(value):
+        return quoted(value) or constants.get(value)
+
+    def inside(start):
+        depth = 0
+        for i in range(start, min(start + 800, len(tokens))):
+            value = tokens[i]
+            if value in (")", "}", "]"):
+                if not depth:
+                    break
+                depth -= 1
+            if not depth:
+                yield i
+            if value in ("(", "{", "["):
+                depth += 1
+
+    def fields(start):
+        if tokens[start : start + 1] != ["{"]:
+            return {}
+        return {
+            quoted(tokens[i]) or tokens[i]: i + 2
+            for i in inside(start + 1)
+            if i + 2 < len(tokens) and tokens[i + 1] == ":"
+        }
+
+    for index, token in enumerate(tokens):
+        if token in ("tool", "registerTool", "addTool") and index and tokens[index - 1] == ".":
+            if (tokens[index + 1 : index + 2] != ["("]
+                    or tokens[index + 3 : index + 4] != [","]):
+                continue
+            name = literal(tokens[index + 2])
+            at = index + 4
+            description = literal(tokens[at]) if at < len(tokens) else None
+            if description is not None:
+                at += 2
+            options = fields(at)
+            schema = options.get("inputSchema", at if token == "tool" else -1)
+        elif (
+            token == "{"
+            and tokens[index + 1 : index + 2]
+            and tokens[index + 1].strip("'\"") == "name"
+        ):
+            options = fields(index)
+            if "name" not in options or "inputSchema" not in options:
+                continue
+            name = literal(tokens[options["name"]])
+            description, schema = None, options["inputSchema"]
+        else:
+            continue
+        if not description and "description" in options:
+            description = literal(tokens[options["description"]])
+        if tokens[schema : schema + 4] == ["z", ".", "object", "("]:
+            schema += 4
+        props = fields(schema)
+        if "properties" in props:
+            props = fields(props["properties"])
+        hints = [
+            key
+            for key, i in fields(options.get("annotations", -1)).items()
+            if key in _TOOL_HINTS and tokens[i] == "true"
+        ]
+        yield name, lines[index], description or "", list(props), hints
+
+
+def static_tools(root: Path, request: dict) -> dict:
+    """도구별로 위치, 입력 이름과 설명 검사 결과를 남긴다. 설명 원문은 전달하지 않는다."""
+
+    def clean(text):
+        return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+    markers = [clean(m) for m in (request.get("tool_markers") or []) if isinstance(m, str) and m]
+    tools = []
+    skipped = count = total = 0
+    for path in sorted(root.rglob("*")):
+        if path.suffix not in (".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"):
+            continue
+        rel = path.relative_to(root)
+        if (
+            path.name.endswith(".d.ts")
+            or _SKIP.intersection(rel.parts[:-1])
+            or re.search(r"(^|[._-])(test|spec)s?([._-]|$)", path.stem)
+        ):
+            continue
+        try:
+            if not path.is_file() or path.is_symlink():
+                continue
+            size = path.stat().st_size
+            if size > 400_000:
+                skipped += 1
+                continue
+            count += 1
+            total += size
+            if count > 400 or total > 12_000_000:
+                skipped += 1
+                break
+            read = _python_declarations if path.suffix == ".py" else _js_declarations
+            for name, line, desc, args, hints in read(path.read_text("utf-8-sig")):
+                if not name or not _TOOL_NAME.fullmatch(name):
+                    continue
+                keys = [k for k in args if isinstance(k, str) and _TOOL_NAME.fullmatch(k)][:32]
+                text = clean(" ".join((name, desc[:4096], *keys)))
+                marker = any(m in text for m in markers)
+                prefix = request.get("subdirectory", "")
+                tools.append(
+                    {
+                        "name": name,
+                        "line": line,
+                        "path": (PurePosixPath(prefix) / rel.as_posix()).as_posix()[:512],
+                        "arguments": keys,
+                        "hints": hints,
+                        "marker": marker,
+                        "description_sha256": hashlib.sha256(desc.strip().encode()).hexdigest(),
+                    }
+                )
+                if len(tools) >= 200:
+                    return {"static_tools": tools, "static_incomplete": True}
+        except (SyntaxError, ValueError, RecursionError, OSError, UnicodeError):
+            skipped += 1
+    return {"static_tools": tools, "static_incomplete": bool(skipped)}
+
+
 def handle(request: dict) -> dict:
     with tempfile.TemporaryDirectory(prefix="scan-") as temp:
         work = Path(temp)
         root = work / "src"
         root.mkdir()
+        declarations = {}
         try:
             if request.get("kind") == "git":
                 _from_git(request, root)
@@ -336,6 +584,10 @@ def handle(request: dict) -> dict:
                 _from_wheel(request, root)
             else:
                 raise ScanError("SOURCE_UNSUPPORTED")
+            try:
+                declarations = static_tools(root, request)
+            except Exception:
+                declarations = {"static_incomplete": True}
             files = sum(1 for p in root.rglob("*") if p.is_file())
             # GuardDog(npm은 패키지를 다시 받아 10초 안팎)는 다른 검사와 동시에 돌린다.
             # 실패는 malware()가 결과로 돌려주고, 끝날 때까지 기다린 뒤에 임시 폴더를 지운다.
@@ -348,12 +600,12 @@ def handle(request: dict) -> dict:
             finally:
                 side.join()
             return {"status": "ok", "files": files, "tree_sha256": tree_sha256(root),
-                    **found, "malware": box["malware"]}
+                    **found, **declarations, "malware": box["malware"]}
         except ScanError as error:
-            return {"status": "error", "reason": str(error)}
+            return {"status": "error", "reason": str(error), **declarations}
         except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile,
                 subprocess.TimeoutExpired):
-            return {"status": "error", "reason": "SOURCE_UNAVAILABLE"}
+            return {"status": "error", "reason": "SOURCE_UNAVAILABLE", **declarations}
 
 
 def beat() -> None:

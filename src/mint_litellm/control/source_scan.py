@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 
 from mint_litellm.control import vuln
-from mint_litellm.control.intake_checks import Outcome
+from mint_litellm.control.intake_checks import Outcome, static_reviews
 
 _WHEEL = re.compile(r"(?P<name>[A-Za-z0-9_.]+)-(?P<version>[A-Za-z0-9_.!+]+)-.+\.whl")
 FINDINGS = 20
@@ -300,22 +300,28 @@ def review_needed(inputs: dict | None) -> bool:
     """코드 높음·비밀 의심·설정 오류 높음 이상이 있으면 승인자가 따로 살펴야 한다."""
     i = inputs or {}
     return bool(i.get("code_high") or i.get("secrets") or i.get("misconfig_high")
-                or i.get("misconfig_critical"))
+                or i.get("misconfig_critical") or i.get("static_incomplete")
+                or any(t["risk"] in ("high", "critical") for t in i.get("static_tools", [])))
 
 
 def code_outcome(result: dict | None) -> Outcome:
     method = "scan:semgrep_gitleaks_trivy"
     if result is None:
         return Outcome("indeterminate", "SOURCE_UNAVAILABLE", method)
+    extra = {}
+    if isinstance(result.get("static_tools"), list):
+        extra["static_tools"] = static_reviews(result["static_tools"])
+    if result.get("static_incomplete"):
+        extra["static_incomplete"] = True
     if result.get("status") != "ok":
         reason = result.get("reason")
         return Outcome("indeterminate", reason if isinstance(reason, str) else "SCAN_INCOMPLETE",
-                       method)
+                       method, extra)
     code, secrets = result.get("code") or {}, result.get("secrets") or {}
     vulns, config = result.get("vulns") or {}, result.get("misconfig") or {}
     licenses = result.get("licenses") or {}
     inputs = {
-        "files": result.get("files", 0),
+        **extra, "files": result.get("files", 0),
         "code_high": code.get("high", 0), "code_medium": code.get("medium", 0),
         "code_low": code.get("low", 0), "secrets": secrets.get("count", 0),
         "findings": (code.get("findings") or [])[:FINDINGS],
