@@ -2283,9 +2283,9 @@ class Kit:
         """관리 대상 파일을 쓰되, 우리가 쓴 것이 아닌 기존 파일은 한 번만 백업해 둔다."""
         known = state["files"].get(logical)
         if path.exists() and (known is None or sha256_file(path) != known):
-            name = logical.lstrip("/").replace(":", "").replace("/", "__")  # 드라이브 글자 포함
-            backup = self.programs / "backup" / name
-            if not backup.exists():
+            # 사용자 경로를 다시 붙이면 Windows에서 길이 제한을 넘거나 이름이 겹칠 수 있다.
+            backup = self.programs / "backup" / sha256_bytes(logical.encode("utf-8"))
+            if logical not in state["backups"] and not backup.exists():
                 write_atomic(backup, path.read_bytes(), 0o600)
                 state["backups"][logical] = str(backup)
         write_atomic(path, data, mode, owner)

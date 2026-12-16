@@ -199,3 +199,21 @@ def test_signed_upgrade_migrates_previous_gateway_without_changing_the_private_k
     kit.sync_profile(state)
     assert KEY not in path.read_text() and "relay" in path.read_text()
     assert secret.read_bytes().endswith(KEY.encode())
+
+
+def test_private_backups_have_bounded_unique_names_and_keep_the_original(tmp_path, reports):
+    from pathlib import Path
+
+    kit = make_kit(folder(tmp_path), tmp_path, managed=False)
+    state = {"files": {}, "backups": {}}
+    for prefix in ("C", "D"):
+        logical = prefix + ":\\" + "user\\" * 50 + "hooks.json"
+        path = tmp_path / prefix
+        path.write_bytes(prefix.encode())
+        kit.write_tracked(state, path, logical, b"first", 0o600)
+        path.write_bytes(b"edited")
+        kit.write_tracked(state, path, logical, b"second", 0o600)
+        backup = Path(state["backups"][logical])
+        assert backup.parent == kit.programs / "backup" and len(backup.name) == 64
+        assert backup.read_bytes() == prefix.encode()
+    assert len(set(state["backups"].values())) == 2
