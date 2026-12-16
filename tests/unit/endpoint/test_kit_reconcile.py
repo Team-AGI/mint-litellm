@@ -78,7 +78,9 @@ def test_admin_content_is_kept(tmp_path, reports):
 
 
 def test_organization_scope_loss_removes_only_the_old_servers_and_running_calls(
-    tmp_path, reports, monkeypatch,
+    tmp_path,
+    reports,
+    monkeypatch,
 ):
     from test_kit_remediation import installed, kit_module, launched
 

@@ -27,8 +27,12 @@ def rename(ctx: Context, org_id: str, name: str, *, expected_version: int) -> No
         (name.strip(), ctx.instance_id, org_id, name.strip()),
     )
     if row:
-        ctx.emit(EventKind.ORG_RENAMED, org_id, row["state_version"],
-                 {"org_id": org_id, "name": name.strip()})
+        ctx.emit(
+            EventKind.ORG_RENAMED,
+            org_id,
+            row["state_version"],
+            {"org_id": org_id, "name": name.strip()},
+        )
 
 
 @service("org close")
@@ -53,8 +57,9 @@ def move(
 
 
 @service("org unbind")
-def unbind(ctx: Context, subject_type: SubjectType, subject_id: str,
-           binding_id: str | None = None) -> None:
+def unbind(
+    ctx: Context, subject_type: SubjectType, subject_id: str, binding_id: str | None = None
+) -> None:
     domain.unbind(ctx, subject_type, subject_id, binding_id)
 
 

@@ -130,7 +130,9 @@ def blocking_denials(conn: psycopg.Connection, instance_id: str, req: dict) -> l
         " AND (org_id IS NULL OR org_id IN (SELECT org_id FROM member))"
         " ORDER BY scope_type, id",
         (
-            instance_id, req["requested_by"], teams or [None],
+            instance_id,
+            req["requested_by"],
+            teams or [None],
             instance_id,
             req["server_id"],
             req.get("tool"),
