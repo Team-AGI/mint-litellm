@@ -1253,6 +1253,8 @@ def intake_page(
                           " jsonb_array_elements_text(team_ids) AS t"
                           " WHERE instance_id = %s AND gone_at IS NULL GROUP BY t ORDER BY 2",
                           (actor.instance,)),
+        "active_orgs": [o for o in reads.orgs(actor.conn, actor.instance)
+                        if o["status"] == "active"],
         "default_target": "" if intake.get("source") == "operator" and not is_root(actor) else (
             intake.get("owner_user_id") or intake.get("requested_by")
             or (actor.ctx.operator.user_id if is_root(actor) else "")),
@@ -1502,6 +1504,7 @@ def decide_intake(
     actor: Actor = Depends(page_actor),
 ):
     def action():
+        org_choice = scope_type.startswith("org:")
         body = api.IntakeDecisionBody(
             blocked_tools=blocked_tools or None,
             narrow_network="none" if narrow_network == "none" else None,
@@ -1510,8 +1513,8 @@ def decide_intake(
             decision=decision,
             reason=reason or ("관리자 거부" if decision == "reject" else None),
             valid_days=valid_days,
-            scope_type=scope_type,
-            scope_id=scope_id or None,
+            scope_type="org" if org_choice else scope_type,
+            scope_id=(scope_type[4:] or None) if org_choice else (scope_id or None),
         )
         (api.hold_exception if decision == "except" else api.decide_intake)(
             actor, intake_id, body)

@@ -44,6 +44,7 @@ from mint_litellm.control.sync_state import (
     make_plan,
     mark_observed,
     missing_key,
+    org_team_targets,
     permission_of,
     pin_satisfied,
     present,
@@ -290,6 +291,13 @@ def sync_target(ctx: JobContext) -> None:
                     subject={"target": ref, "reason": "readback_mismatch", "items": unconfirmed})
     else:
         resolve_alert(conn, inst, key)
+    if (kind == "team" and plan.changed and not unconfirmed and fetchone(
+        conn, "SELECT 1 FROM mint.endpoint_installs WHERE instance_id = %s AND team_id = %s"
+        " AND revoked_at IS NULL UNION ALL SELECT 1 FROM mint.endpoint_apps"
+        " WHERE instance_id = %s AND team_id = %s AND revoked_at IS NULL LIMIT 1",
+        (inst, target_id, inst, target_id),
+    )):
+        request_kit_key_sync(_actor_context(ctx))
     _request_finalize(ctx, _pending_approvals(conn, inst, desired.approvals))
 
 
@@ -1334,6 +1342,8 @@ def _overdue_activations(ctx: JobContext) -> None:
 @_reachable
 def kit_key_sync(ctx: JobContext) -> None:
     """단말 게이트웨이 키의 LiteLLM 서버 권한을 지금의 승인에 맞춘다(승인·철회·서버 폐기 뒤)."""
+    for team in org_team_targets(ctx.conn, ctx.instance_id):
+        enqueue_job(_actor_context(ctx), "sync_target", target_ref("team", team))
     sync_kit_keys(ctx.conn, ctx.instance_id, _client(ctx))
 
 

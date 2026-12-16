@@ -401,7 +401,7 @@ def test_check_exits_with_three_when_a_required_row_cannot_be_verified(mint):
     assert "필수 검증을 모두 수행하지 못했습니다" in err
 
 
-def test_approve_flags_store_conditions_and_org_scope_is_refused(mint):
+def test_approve_flags_store_conditions_and_valid_org_scope(mint):
     boss = bootstrap(mint)
     appr = mint.token(mint.run("operator", "add", "ap", "--role", "approver", "--user-id",
                                "human-3", token=boss)[1])  # 키(GOOD_KEY) 주인과 다른 승인자
@@ -413,14 +413,20 @@ def test_approve_flags_store_conditions_and_org_scope_is_refused(mint):
     base = ["approve", "--relation", relation, "--tools", "echo", "--valid-until", FAR_FUTURE,
             "--basis", "b", "--requested-by", "x"]
     code, _, err = mint.run(*base, "--scope", "org", "--scope-id", "acme", token=appr)
-    assert code == 1 and "MINT-UNSUPPORTED" in err and "team" in err
+    assert code == 0, err
+    with psycopg.connect(mint.env["MINT_DATABASE_URL"]) as conn:
+        assert conn.execute("SELECT scope_type, scope_id FROM mint.approvals").fetchall() == [
+            ("org", "acme")
+        ]
     code, out, _ = mint.run(
         *base, "--scope", "key", "--scope-id", GOOD_KEY, "--high-risk-tools", "rm,deploy",
         "--business-hours-only", "--business-hours", "Asia/Seoul,1-5,09:00,18:00",
         "--require-consent", "상담", "--json", token=appr)
     assert code == 0
     with psycopg.connect(mint.env["MINT_DATABASE_URL"]) as conn:
-        conditions = conn.execute("SELECT conditions FROM mint.approvals").fetchone()[0]
+        conditions = conn.execute(
+            "SELECT conditions FROM mint.approvals WHERE scope_type = 'key'"
+        ).fetchone()[0]
     assert conditions["high_risk_tools"] == ["deploy", "rm"]
     assert conditions["business_hours_only"] is True and conditions["require_consent"] == "상담"
     code, _, err = mint.run(*base, "--scope", "key", "--scope-id", GOOD_KEY,

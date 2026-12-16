@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from mint_litellm.control import alerts, intake_checks
+from mint_litellm.control import alerts, intake_checks, org_access
 from mint_litellm.control import servers as server_domain
 from mint_litellm.control.approvals import _derive_org, build_conditions, check_scope_and_permission
 from mint_litellm.control.context import Context, Operator
@@ -1186,9 +1186,14 @@ def _approve(
 ) -> dict:
     server_id = row["server_id"]
     scope_type = scope_type or "user"
-    scope_id = scope_id or row["owner_user_id"] or row["requested_by"]
-    if scope_type not in ("key", "user", "team"):
-        raise ControlError("승인 범위는 key, user, team 중 하나여야 합니다.")
+    if scope_type not in ("key", "user", "team", "org", "all"):
+        raise ControlError("승인 범위를 확인하십시오.")
+    if scope_type in ("org", "all"):
+        row = org_access.target(ctx, row, scope_type, scope_id)
+        scope_id = row["org_id"]
+        team_id = None
+    else:
+        scope_id = scope_id or row["owner_user_id"] or row["requested_by"]
     if row["source"] == "endpoint":
         if not _pack_ready(ctx, server_id):
             return _defer_approval(ctx, row, decision, reason, valid_until, scope_type, scope_id,
@@ -1198,9 +1203,13 @@ def _approve(
 
             return revisions.adopt(ctx, row, decision, reason, second_info, narrow_network,
                                    narrow_file_access)
+        if scope_type == "all":
+            scope_type = "org"
         return _approve_local(ctx, row, decision, reason, valid_until, scope_type, scope_id,
                               team_id, second_info, checks, litellm, narrow_network,
                               narrow_file_access)
+    if scope_type == "all":
+        scope_type = "org"
     if narrow_network is not None or narrow_file_access is not None:
         raise ControlError("실행 권한 좁히기는 단말 신청에만 쓸 수 있습니다.")
     tools = fetchall(
@@ -1282,7 +1291,7 @@ def _approve(
                   "purpose": row["purpose"], "server_id": server_id})
     else:
         relation_id = relation["id"]
-    if litellm is not None:  # 연결 승인(approve)과 같은 범위·LiteLLM 권한 확인
+    if litellm is not None and scope_type != "org":
         check_scope_and_permission(
             ctx, litellm(),
             {"server_id": server_id, "team_id": team_id, "org_id": row["org_id"]},
@@ -1300,6 +1309,8 @@ def _approve(
         "intake_id": str(row["id"]),
         "allowlist_ids": allowlist_ids,
     }
+    if row.get("all_orgs"):
+        basis["all_orgs"] = True
     if second_info:
         basis["second_approver"] = second_info["name"]
     if lacking:
@@ -1320,6 +1331,8 @@ def _approve(
     if scope_type in ("key", "team"):
         enqueue_job(ctx, "sync_target", f"{scope_type}:{scope_id}")
     enqueue_job(ctx, "kit_key_sync", "all")
+    if row.get("all_orgs"):
+        org_access.expand(ctx, str(approval_id))
     return {**updated, "approval_id": str(approval_id), "relation_id": str(relation_id)}
 
 
@@ -1500,7 +1513,7 @@ def _approve_local(
                   "purpose": row["purpose"], "server_id": server_id})
     else:
         relation_id = relation["id"]
-    if litellm is not None:
+    if litellm is not None and scope_type != "org":
         check_scope_and_permission(
             ctx, litellm(),
             {"server_id": server_id, "team_id": team_id, "org_id": row["org_id"]},
@@ -1511,6 +1524,8 @@ def _approve_local(
         require_consent=None)
     basis = {"text": reason or default_reason(row), "intake_id": str(row["id"]),
              "allowlist_ids": allowlist_ids}
+    if row.get("all_orgs"):
+        basis["all_orgs"] = True
     if second_info:
         basis["second_approver"] = second_info["name"]
     if lacking:
@@ -1552,4 +1567,6 @@ def _approve_local(
              {"server_id": server_id, "first_approval_id": str(approval_id),
               "basis_allowlist_ids": allowlist_ids})
     enqueue_job(ctx, "kit_key_sync", "all")
+    if row.get("all_orgs"):
+        org_access.expand(ctx, str(approval_id))
     return {**updated, "approval_id": str(approval_id), "relation_id": str(relation_id)}

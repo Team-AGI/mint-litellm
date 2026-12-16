@@ -571,9 +571,10 @@ def add_org(
     org_id: str = Form(...),
     name: str = Form(...),
     actor: Actor = Depends(page_actor),
+    standalone: bool = Form(False),
 ):
     return act(actor, lambda: org_service.add(actor.ctx, org_id, name), "org_added",
-               "/admin?tab=orgs", tabbed(request, actor, "orgs"))
+               "/orgs" if standalone else "/admin?tab=orgs", tabbed(request, actor, "orgs"))
 
 
 @router.post("/org-suggestions/rule")
@@ -614,10 +615,11 @@ def close_org(
     state_version: int = Form(...),
     confirm_name: str = Form(""),
     actor: Actor = Depends(page_actor),
+    standalone: bool = Form(False),
 ):
     def action():
         api.confirm(org_id, confirm_name, "조직")
         org_service.close(actor.ctx, org_id, expected_version=state_version)
 
-    return act(actor, action, "org_closed", "/admin?tab=orgs",
+    return act(actor, action, "org_closed", "/orgs" if standalone else "/admin?tab=orgs",
                tabbed(request, actor, "orgs"))

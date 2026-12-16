@@ -155,7 +155,7 @@ class ApprovalBody(Versioned):
     """``state_version``은 이용 관계의 값이다."""
 
     relation_id: str
-    scope_type: Literal["key", "user", "team"]
+    scope_type: Literal["key", "user", "team", "org"]
     scope_id: str
     tools: list[str] = Field(min_length=1)
     approval_class: Literal["standard", "exception"] = Field("standard", alias="class")
@@ -735,7 +735,7 @@ class IntakeDecisionBody(Versioned):
     decision: Literal["approve", "except", "reject"]
     reason: str | None = None
     valid_days: int | None = None
-    scope_type: Literal["key", "user", "team"] | None = None
+    scope_type: Literal["key", "user", "team", "org", "all"] | None = None
     scope_id: str | None = None
     team_id: str | None = None
     allowed_hosts: list[str] | None = None

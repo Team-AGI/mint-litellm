@@ -13,7 +13,13 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote
 
+from mint_litellm.control import directory, operators, orgs
+from mint_litellm.control.context import Context, Operator
 from mint_litellm.control.db.connection import fetchone
+from mint_litellm.control.errors import ControlError
+from mint_litellm.control.services.base import enqueue_job, service
+from mint_litellm.types.cli_commands import OperatorRole
+from mint_litellm.types.identity import SubjectType
 
 _LABEL = b"mint-signup-password\0"
 
@@ -92,14 +98,71 @@ def claim(base: str, invitation: str, password: str) -> None:
                           else f"claim_http_{status}")
 
 
+def invitation_hash(code: str) -> str:
+    return hashlib.sha256(code.strip().encode()).hexdigest()
+
+
+@service("org bind")
+def invite(ctx: Context, email: str, org_id: str, role: str) -> str:
+    import re
+
+    if role not in ("staff", "admin") or not re.fullmatch(r"[a-z0-9][a-z0-9._@+-]{2,63}", email):
+        raise ControlError("아이디와 초대할 역할을 확인하십시오.")
+    orgs.require_active(ctx, org_id)
+    code = secrets.token_urlsafe(24)
+    ctx.conn.execute(
+        "INSERT INTO mint.org_invitations"
+        " (instance_id, token_hash, email, org_id, role, created_by, expires_at)"
+        " VALUES (%s, %s, %s, %s, %s, %s, now() + interval '1 day')",
+        (ctx.instance_id, invitation_hash(code), email, org_id, role, ctx.operator.name),
+    )
+    return code
+
+
+def _finish(job, row: dict, user_id: str, invitation: str) -> None:
+    with job.conn.transaction():
+        changed = job.conn.execute(
+            "UPDATE mint.signup_requests SET status = 'approved', invitation_id = %s,"
+            " password_sealed = NULL, last_error = NULL"
+            " WHERE instance_id = %s AND id = %s AND status = 'pending'",
+            (invitation, job.instance_id, row["id"]),
+        )
+        if not changed.rowcount or not row["org_id"]:
+            return
+        ctx = Context(job.conn, job.instance_id, Operator(row["decided_by"], "admin", None))
+        current = fetchone(
+            job.conn,
+            "SELECT org_id FROM mint.org_bindings WHERE instance_id = %s"
+            " AND subject_type = 'user' AND subject_id = %s FOR UPDATE",
+            (job.instance_id, user_id),
+        )
+        if current and current["org_id"] != row["org_id"]:
+            raise SignupError("membership_conflict")
+        if not current:
+            orgs.bind(ctx, row["org_id"], SubjectType.USER, user_id)
+        if row["invite_role"] == "admin":
+            name = directory._operator_name(job.conn, job.instance_id, user_id, row["email"])
+            operators._insert(
+                job.conn, job.instance_id, row["decided_by"], name,
+                OperatorRole.ADMIN, user_id, None
+            )
+        enqueue_job(ctx, "kit_key_sync", "all")
+
+
 def run(job):
     row = fetchone(
-        job.conn, "SELECT * FROM mint.signup_requests WHERE instance_id = %s AND id = %s"
-        " AND status = 'pending' AND decided_at IS NOT NULL",
+        job.conn, "SELECT r.*, i.role AS invite_role, o.status AS org_status"
+        " FROM mint.signup_requests r LEFT JOIN mint.org_invitations i"
+        " ON i.instance_id = r.instance_id AND i.signup_id = r.id"
+        " LEFT JOIN mint.orgs o ON o.instance_id = r.instance_id AND o.org_id = r.org_id"
+        " WHERE r.instance_id = %s AND r.id = %s"
+        " AND r.status = 'pending' AND r.decided_at IS NOT NULL",
         (job.instance_id, job.job["target_ref"]),
     )
     if not row:
         return
+    if row["org_id"] and row["org_status"] != "active":
+        raise SignupError("org_closed")
     if job.litellm is None:
         raise SignupError("litellm_unavailable")
     client = job.litellm.with_hook(job.external_write)
@@ -108,7 +171,7 @@ def run(job):
         users = client.list_users()
         matches = [u for u in users if (u.get("user_email") or "").casefold()
                    == row["email"].casefold() and u.get("user_id")]
-        if len(matches) > 1:
+        if len(matches) > 1 or (matches and row["invite_role"]):
             raise SignupError("duplicate_user")
         if matches:
             user_id = matches[0]["user_id"]
@@ -133,12 +196,7 @@ def run(job):
     if row["password_sealed"] is not None:
         claim(client.base_url, invitation,
               unseal(job.instance_id, str(row["id"]), row["password_sealed"]))
-    job.conn.execute(
-        "UPDATE mint.signup_requests SET status = 'approved', invitation_id = %s,"
-        " password_sealed = NULL, last_error = NULL"
-        " WHERE instance_id = %s AND id = %s AND status = 'pending'",
-        (invitation, job.instance_id, row["id"]),
-    )
+    _finish(job, row, user_id, invitation)
 
 
 def record_failure(conn, instance_id, request_id, code, job_status):

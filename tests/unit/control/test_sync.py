@@ -1391,3 +1391,20 @@ def test_a_visible_address_change_leaves_the_same_observation_the_gateway_would(
                              " WHERE server_id = 'srv-1'")
     assert server["deployment_drift"] is True
     assert server["deployment_drift_fields"] == ["url_sha256"]
+
+
+def test_org_projection_keeps_direct_team_permissions_through_revocation(admin, fake, worker):
+    add_server(admin, status="approved")
+    fake.add_server("srv-1")
+    fake.add_team("shared", servers=["external"], tools={"external": ["keep"]})
+    admin.execute(
+        "INSERT INTO mint.org_bindings(id,instance_id,org_id,subject_type,subject_id,created_by)"
+        " VALUES (gen_random_uuid(),%s,'acme','team','shared','root')", (INSTANCE,)
+    )
+    approval = add_approval(admin, "org", "acme", tools=("*",))
+    enqueue(admin, "kit_key_sync", "all")
+    drain(worker)
+    assert fake.permission("team", "shared") == (["external", "srv-1"], {"external": ["keep"]})
+    approvals_domain.revoke(make_ctx(admin), approval, "회수", False)
+    drain(worker)
+    assert fake.permission("team", "shared") == (["external"], {"external": ["keep"]})

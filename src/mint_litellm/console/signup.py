@@ -19,9 +19,10 @@ from mint_litellm.console.core import (
 from mint_litellm.console.pages.common import act
 from mint_litellm.console.staff_pages import staff_connection
 from mint_litellm.console.templating import render
-from mint_litellm.control import signup
+from mint_litellm.control import orgs, signup
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import AdminCode, AdminError
+from mint_litellm.control.services import reads
 from mint_litellm.control.services.base import enqueue_job
 from mint_litellm.types.ids import new_uuid7
 
@@ -32,10 +33,11 @@ DUPLICATE = "이미 가입되었거나 요청 중입니다. 로그인하거나 �
 DONE = "가입 요청을 보냈습니다. 관리자가 승인하면 이 아이디와 비밀번호로 로그인할 수 있습니다."
 
 
-def form(request, error=None, status=200, done=False):
+def form(request, error=None, status=200, done=False, invited=False):
+    message = "초대를 수락했습니다. 계정 생성이 끝나면 로그인할 수 있습니다." if invited else DONE
     token = secrets.token_urlsafe(32)
     response = render(request, "signup_form.html",
-                      {"csrf": token, "error": error, "done": DONE if done else None},
+                      {"csrf": token, "error": error, "done": message if done else None},
                       status=status)
     response.set_cookie(COOKIE, token, httponly=True, secure=is_https(request),
                         samesite="strict", max_age=3600, path="/staff/signup")
@@ -50,6 +52,7 @@ def signup_form(request: Request):
 @public.post("/staff/signup", dependencies=[Depends(require_origin)])
 def signup_submit(request: Request, email: str = Form(""), name: str = Form(""),
                   password: str = Form(""), confirm: str = Form(""), csrf: str = Form(""),
+                  invite_code: str = Form(""),
                   conn: psycopg.Connection = Depends(staff_connection)):
     cookie = request.cookies.get(COOKIE, "")
     if not cookie or not hmac.compare_digest(cookie, csrf):
@@ -71,6 +74,15 @@ def signup_submit(request: Request, email: str = Form(""), name: str = Form(""),
         return form(request, "지금은 가입 요청을 받을 수 없습니다. 관리자에게 문의하십시오.", 503)
     finally:
         password = confirm = ""  # 평문은 여기서 버린다
+    if invite_code.strip():
+        result = fetchone(
+            conn, "SELECT mint.staff_claim_invitation(%s,%s,%s,%s,%s,%s,%s) AS ok",
+            (instance, request_id, email, name, sealed, signup.invitation_hash(invite_code),
+             new_uuid7()),
+        )
+        if not result["ok"]:
+            return form(request, "초대 코드와 아이디, 기한을 확인하십시오.", 400)
+        return form(request, done=True, invited=True)
     result = fetchone(conn, "SELECT mint.staff_signup_request(%s,%s,%s,%s,%s) AS ok",
                       (instance, request_id, email, name, sealed))
     if not result["ok"]:
@@ -83,7 +95,7 @@ def require_admin(actor):
         raise AdminError(AdminCode.FORBIDDEN, "관리자만 가입 요청을 처리할 수 있습니다.")
 
 
-def requests_view(request: Request, actor: Actor, error=None, status=200):
+def requests_view(request: Request, actor: Actor, error=None, status=200, code=None):
     require_admin(actor)
     rows = fetchall(actor.conn, "SELECT * FROM mint.signup_requests WHERE instance_id = %s"
                     " ORDER BY (status = 'pending' AND decided_at IS NULL) DESC, requested_at DESC",
@@ -95,7 +107,9 @@ def requests_view(request: Request, actor: Actor, error=None, status=200):
             "litellm_unavailable": "게이트웨이 연결이 설정되지 않았습니다.",
             "litellm_http_401": "게이트웨이 인증에 실패했습니다.",
             "litellm_http_403": "게이트웨이가 요청을 거부했습니다.",
-            "duplicate_user": "같은 아이디의 계정이 여러 개입니다.",
+            "duplicate_user": "이미 같은 아이디의 계정이 있습니다.",
+            "org_closed": "닫힌 조직입니다. 활성 조직으로 다시 초대하십시오.",
+            "membership_conflict": "이미 다른 조직에 속한 사람입니다. 조직 연결을 확인하십시오.",
             "missing_user_id": "생성된 계정을 확인하지 못했습니다.",
             "missing_invitation_id": "초대 정보를 확인하지 못했습니다.",
             "password_policy": "비밀번호가 게이트웨이 규칙에 맞지 않습니다.",
@@ -104,8 +118,23 @@ def requests_view(request: Request, actor: Actor, error=None, status=200):
         }
         row["error_text"] = (errors.get(code) or "게이트웨이 요청을 처리하지 못했습니다.") \
             if code else None
-    return render(request, "signup_requests.html", {"rows": rows, "error": error},
-                  actor=actor, status=status)
+    active = [o for o in reads.orgs(actor.conn, actor.instance) if o["status"] == "active"]
+    response = render(
+        request, "signup_requests.html",
+        {"rows": rows, "error": error, "active_orgs": active, "invite_code": code},
+        actor=actor, status=status,
+    )
+    if code:
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@admin.post("/signup-requests/invite")
+def invite(request: Request, email: str = Form(...), org_id: str = Form(...),
+           role: str = Form("staff"), actor: Actor = Depends(page_actor)):
+    require_admin(actor)
+    code = signup.invite(actor.ctx, email.strip().lower(), org_id, role)
+    return requests_view(request, actor, code=code)
 
 
 @admin.get("/signup-requests")
@@ -115,20 +144,24 @@ def requests_page(request: Request, actor: Actor = Depends(page_actor)):
 
 @admin.post("/signup-requests/{request_id}/{decision}")
 def decide(request: Request, request_id: str, decision: str, reason: str = Form(""),
-           actor: Actor = Depends(page_actor)):
+           org_id: str = Form(""), actor: Actor = Depends(page_actor)):
     require_admin(actor)
 
     def work():
         if decision not in ("approve", "reject") or len(reason) > 1000:
             raise ValueError("입력 값을 확인하십시오.")
         with actor.conn.transaction():
+            target = org_id if decision == "approve" and org_id else None
+            if target:
+                orgs.require_active(actor.ctx, target)
             row = fetchone(actor.conn, "UPDATE mint.signup_requests SET decided_at = now(),"
+                           " org_id = %s,"
                            " decided_by = %s, reason = %s, status = %s,"
                            " password_sealed = CASE WHEN %s = 'reject' THEN NULL"
                            " ELSE password_sealed END"
                            " WHERE instance_id = %s AND id = %s AND status = 'pending'"
                            " AND decided_at IS NULL RETURNING id",
-                           (actor.ctx.operator.name, reason.strip() or None,
+                           (target, actor.ctx.operator.name, reason.strip() or None,
                             "pending" if decision == "approve" else "rejected", decision,
                             actor.instance, request_id))
             if not row:

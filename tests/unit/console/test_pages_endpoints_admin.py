@@ -334,3 +334,17 @@ def test_ocsf_admin_registers_https_and_requests_a_test(world, admin):
         "SELECT kind, endpoint, options, test_requested_at IS NOT NULL "
         "FROM mint.siem_targets WHERE name = 'soc'"
     ) == [("ocsf", "https://siem.test/events", {}, True)]
+
+
+def test_organization_menu_rename_and_membership_controls(world, admin):
+    assert world.session_client("approver").get("/orgs").status_code == 403
+    html = admin.get("/orgs").text
+    assert 'href="/orgs"' in html and "조직 생성" in html
+    assert form_post(world, admin, "/orgs/rename", org_id="acme", state_version=1,
+                     name="영업부").status_code == 303
+    data = {"subject_type": "user", "subject_id": "worker"}
+    assert form_post(world, admin, "/orgs/bind", org_id="acme", **data).status_code == 303
+    html = admin.get("/orgs").text
+    assert "영업부" in html and "worker" in html
+    assert form_post(world, admin, "/orgs/unbind", **data).status_code == 303
+    assert not world.query("SELECT id FROM mint.org_bindings")

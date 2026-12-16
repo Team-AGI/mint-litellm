@@ -48,6 +48,8 @@ INSERTABLE = {
                         "note"},
 }
 UPDATABLE = {
+    "org_invitations": {"signup_id"},
+    "signup_requests": {"decided_at", "decided_by", "org_id"},
     "console_sessions": {"last_seen_at", "idle_expiry", "revoked_at"},
     "self_confirmations": {"status", "confirmed_by_user_id", "confirmed_by_key_token",
                            "confirmed_at"},

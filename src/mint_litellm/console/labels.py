@@ -448,7 +448,8 @@ LITELLM_ROLE = {
     "internal_user_viewer": "조회 사용자", "customer": "외부 사용자",
 }
 MODE = {"enforce": "집행", "observe": "관측"}
-SCOPE = {"key": "키", "user": "사용자", "team": "팀", "org": "조직", "server": "MCP 서버"}
+SCOPE = {"key": "키", "user": "사용자", "team": "팀", "org": "조직",
+         "all": "전체 조직", "server": "MCP 서버"}
 APPROVAL_CLASS = {"standard": "일반", "exception": "예외"}
 PRINCIPAL = {"user": "사용자", "team_key": "팀 키", "service_account": "서비스 계정"}
 KIT_PLATFORM = {"linux": "Linux", "windows": "Windows"}
@@ -713,6 +714,7 @@ EVENT_KIND = Known({
     "allowlist_added": "허용 목록 추가",
     "allowlist_lifted": "허용 목록 해제",
     "org_created": "조직 생성",
+    "org_renamed": "조직 이름 변경",
     "org_closed": "조직 닫기",
     "org_binding_created": "조직 연결",
     "org_binding_removed": "조직 연결 해제",
@@ -845,6 +847,9 @@ NOTICES = {
     "rule_disabled": "상시 승인 규칙을 해제했습니다.",
     "call_extended": "승인 기간을 한 번 연장했습니다.",
     "org_added": "조직을 생성했습니다.",
+    "org_renamed": "조직 이름을 변경했습니다.",
+    "org_bound": "조직에 연결했습니다.",
+    "org_unbound": "조직 연결을 해제했습니다.",
     "org_closed": "조직을 닫았습니다.",
     "org_suggestion_applied": "조직 연결 제안을 적용했습니다.",
     "org_suggestion_ignored": "조직 연결 제안을 무시했습니다.",

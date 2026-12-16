@@ -245,13 +245,14 @@ class TestStateStage:
         assert outcome.allowed
         assert outcome.snapshot.principal.org_source.value == "user"
 
-    def test_a_team_binding_wins_over_a_user_binding(self, tmp_path):
+    def test_a_user_binding_wins_within_a_shared_team(self, tmp_path):
         snap = snapshot(
             bindings={(SubjectType.TEAM, "t1"): "org1", (SubjectType.USER, "u1"): "org2"},
             org_status={"org1": OrgStatus.ACTIVE, "org2": OrgStatus.ACTIVE},
         )
         outcome = decide(harness(tmp_path, snap))
-        assert outcome.snapshot.principal.org_id == "org1"
+        assert outcome.snapshot.principal.org_id == "org2"
+        assert code(outcome) == "MINT-ORG-BOUNDARY"
 
     def test_only_out_of_organization_approvals_is_a_boundary_stop(self, tmp_path):
         snap = snapshot(approvals=(approval(org_id="org2"),))

@@ -199,37 +199,14 @@ def _path_ok(value: str) -> bool:
 
 
 def _derive_org(ctx: Context, team_id: str | None, user_id: str | None) -> str | None:
-    """팀 바인딩(팀이 있으면 이것만), 사용자 바인딩, 기본 조직 순으로 조직을 유도한다.
-
-    닫힌 조직은 없는 것과 같다.
-    """
-    org_id: str | None
-    subject = ("team", team_id) if team_id else ("user", user_id) if user_id else None
-    row = None
-    if subject:
-        row = fetchone(
-            ctx.conn,
-            "SELECT org_id FROM mint.org_bindings WHERE instance_id = %s AND subject_type = %s"
-            " AND subject_id = %s",
-            (ctx.instance_id, *subject),
-        )
-    if row:
-        org_id = row["org_id"]
-    else:
-        default = fetchone(
-            ctx.conn,
-            "SELECT default_org_id FROM mint.settings WHERE instance_id = %s",
-            (ctx.instance_id,),
-        )
-        org_id = default["default_org_id"] if default else None
-    if org_id is None:
-        return None
-    org = fetchone(
+    """직원 연결, 팀 연결, 기본 조직 순으로 적용하며 닫힌 조직은 제외한다."""
+    row = fetchone(
         ctx.conn,
-        "SELECT status FROM mint.orgs WHERE instance_id = %s AND org_id = %s",
-        (ctx.instance_id, org_id),
+        "SELECT org_id FROM mint.orgs WHERE instance_id = %s AND status = 'active'"
+        " AND org_id = mint.subject_org(%s, %s, %s)",
+        (ctx.instance_id, ctx.instance_id, team_id, user_id),
     )
-    return org_id if org and org["status"] == "active" else None
+    return row["org_id"] if row else None
 
 
 def _require_scope_in_relation(
@@ -283,6 +260,13 @@ def check_scope_and_permission(
     같은 문자열을 재사용할 때 권한이 넘어가므로 거부한다.
     """
     server_id = relation["server_id"]
+    if scope_type == "org":
+        from mint_litellm.control import orgs
+
+        if relation["team_id"] or relation["org_id"] != scope_id:
+            raise ControlError("조직 승인은 대상 조직 전체의 이용 관계에서만 가능합니다.")
+        orgs.require_active(ctx, scope_id)
+        return
     if scope_type == "key":
         target, label = litellm.get_key(scope_id), "키"
     elif scope_type == "team":
@@ -363,11 +347,6 @@ def approve(
     conditions: dict | None = None,
 ) -> tuple[str, list[str]]:
     conditions = conditions or {}
-    if scope_type == "org":
-        raise ControlError(
-            "MINT-UNSUPPORTED: org 범위 승인은 지원하지 않습니다. 같은 효과가 필요하면 "
-            "해당 조직에 묶인 팀을 --scope team으로 승인하십시오."
-        )
     if scope_type not in SCOPE_TYPES:
         raise ControlError(f"scope는 {', '.join(SCOPE_TYPES)} 중 하나여야 합니다.")
     if approval_class not in ("standard", "exception"):

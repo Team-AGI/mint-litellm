@@ -20,10 +20,16 @@ from mint_litellm.endpoint.routes import KIT_KEY_ROUTES
 Permission = tuple[list[str], dict[str, list[str]]]
 
 _APPLICABLE = """
+WITH member AS (
+    SELECT mint.subject_org(%(iid)s, nullif(%(team)s, ''), %(user)s) AS org_id
+)
 SELECT a.server_id, a.tools, denied.names AS blocked_tools, a.basis->>'intake_id' AS intake_id,
   (a.basis->>'intake_id' IS NOT NULL OR '*' = ANY (a.tools)) AS open_tools
 FROM mint.approvals a
 JOIN mint.servers s ON s.instance_id = a.instance_id AND s.server_id = a.server_id
+JOIN mint.usage_relations rel ON rel.id = a.relation_id AND rel.status = 'active'
+JOIN mint.orgs o ON o.instance_id = a.instance_id AND o.org_id = a.org_id AND o.status = 'active'
+CROSS JOIN member m
 LEFT JOIN LATERAL (
   SELECT bool_or(d.tools IS NULL) AS whole,
          array_agg(DISTINCT name) FILTER (WHERE name IS NOT NULL) AS names
@@ -39,7 +45,8 @@ LEFT JOIN LATERAL (
           SELECT key_token FROM mint.endpoint_installs WHERE instance_id = %(iid)s
             AND mcp_key_token = %(key)s AND user_id = %(user)s AND revoked_at IS NULL))))
 ) denied ON true
-WHERE a.instance_id = %(iid)s AND a.status = 'active'
+WHERE a.instance_id = %(iid)s AND a.status = 'active' AND a.recert_held_at IS NULL
+  AND (a.org_id = m.org_id OR (m.org_id IS NULL AND a.scope_type <> 'org'))
   AND denied.whole IS NOT TRUE
   AND a.valid_from <= now() AND a.valid_until > now()
   AND s.identity_kind = %(kind)s
@@ -51,12 +58,7 @@ WHERE a.instance_id = %(iid)s AND a.status = 'active'
           AND user_id = %(user)s AND revoked_at IS NULL)))
     OR (a.scope_type = 'user' AND a.scope_id = %(user)s)
     OR (a.scope_type = 'team' AND a.scope_id = %(team)s)
-    OR (a.scope_type = 'org' AND a.scope_id IN (
-        SELECT org_id FROM mint.org_bindings WHERE instance_id = %(iid)s
-          AND ((subject_type = 'team' AND subject_id = %(team)s)
-            OR (subject_type = 'user' AND subject_id = %(user)s))
-        UNION SELECT default_org_id FROM mint.settings
-          WHERE instance_id = %(iid)s AND default_org_id IS NOT NULL)))
+    OR (a.scope_type = 'org' AND a.scope_id = m.org_id))
 ORDER BY a.server_id
 """
 APPLICABLE_SQL = _APPLICABLE

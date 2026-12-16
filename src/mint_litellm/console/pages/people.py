@@ -11,8 +11,9 @@ from mint_litellm.control import endpoint_apps, endpoint_kits
 from mint_litellm.control.db.connection import fetchall, fetchone
 from mint_litellm.control.errors import AdminCode, AdminError
 from mint_litellm.control.services import denials as denial_service
-from mint_litellm.control.services import reads
+from mint_litellm.control.services import orgs, reads
 from mint_litellm.control.services import root_controls as root
+from mint_litellm.types.identity import SubjectType
 
 router = APIRouter(dependencies=[Depends(require_csrf)])
 
@@ -190,3 +191,54 @@ def make_operator(
 ):
     return act(actor, lambda: designate_operator(actor, user_id, role), "operator_added",
                "/people", lambda **kw: people_page(request, actor, **kw))
+
+
+def org_page(request: Request, actor: Actor, error=None, status=200):
+    if actor.role != "admin":
+        raise AdminError(AdminCode.FORBIDDEN, "관리자만 조직을 관리할 수 있습니다.")
+    groups = reads.orgs(actor.conn, actor.instance)
+    bindings = reads.bindings(actor.conn, actor.instance)
+    people = directory_people(actor)
+    names = {p["user_id"]: p["email"] or p["user_id"] for p in people}
+    active = [o for o in groups if o["status"] == "active"]
+    for b in bindings:
+        uid = b["subject_id"]
+        b["label"] = names.get(uid, uid) if b["subject_type"] == "user" else uid
+    context = {
+        "orgs": groups, "bindings": bindings, "people": people, "active": active, "error": error,
+        "names": {g["org_id"]: g["name"] for g in groups},
+    }
+    return render(request, "orgs.html", context, actor=actor, status=status)
+
+
+@router.get("/orgs")
+def organizations(request: Request, actor: Actor = Depends(page_actor)):
+    return org_page(request, actor)
+
+
+@router.post("/orgs/rename")
+def rename_org(
+    request: Request, org_id: str = Form(...), name: str = Form(...),
+    state_version: int = Form(...),
+    actor: Actor = Depends(page_actor),
+):
+    return act(actor, lambda: orgs.rename(actor.ctx, org_id, name, expected_version=state_version),
+               "org_renamed", "/orgs", lambda **kw: org_page(request, actor, **kw))
+
+
+@router.post("/orgs/bind")
+def bind_org(
+    request: Request, org_id: str = Form(...), subject_type: SubjectType = Form(...),
+    subject_id: str = Form(...), actor: Actor = Depends(page_actor),
+):
+    return act(actor, lambda: orgs.bind(actor.ctx, org_id, subject_type, subject_id.strip()),
+               "org_bound", "/orgs", lambda **kw: org_page(request, actor, **kw))
+
+
+@router.post("/orgs/unbind")
+def unbind_org(
+    request: Request, subject_type: SubjectType = Form(...), subject_id: str = Form(...),
+    actor: Actor = Depends(page_actor),
+):
+    return act(actor, lambda: orgs.unbind(actor.ctx, subject_type, subject_id),
+               "org_unbound", "/orgs", lambda **kw: org_page(request, actor, **kw))

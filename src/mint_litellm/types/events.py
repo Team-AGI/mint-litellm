@@ -71,6 +71,7 @@ class EventKind(StrEnum):
     ALLOWLIST_ADDED = "allowlist_added"
     ALLOWLIST_LIFTED = "allowlist_lifted"
     ORG_CREATED = "org_created"
+    ORG_RENAMED = "org_renamed"
     ORG_CLOSED = "org_closed"
     ORG_BINDING_CREATED = "org_binding_created"
     ORG_BINDING_REMOVED = "org_binding_removed"
@@ -198,6 +199,7 @@ CONTROL_ENTITY: dict[EventKind, str] = {
     EventKind.ALLOWLIST_ADDED: "allowlist",
     EventKind.ALLOWLIST_LIFTED: "allowlist",
     EventKind.ORG_CREATED: "org",
+    EventKind.ORG_RENAMED: "org",
     EventKind.ORG_CLOSED: "org",
     EventKind.ORG_BINDING_CREATED: "org_binding",
     EventKind.ORG_BINDING_REMOVED: "org_binding",

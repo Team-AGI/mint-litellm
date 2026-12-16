@@ -13,6 +13,9 @@ ORG_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
 def add(ctx: Context, org_id: str, name: str) -> None:
+    from mint_litellm.control import org_access
+
+    org_access.lock_groups(ctx)
     if not ORG_ID.fullmatch(org_id):
         raise ControlError(
             "조직 식별자는 영문자·숫자로 시작하고 영문자·숫자·점·밑줄·하이픈만 쓰는 "
@@ -33,6 +36,7 @@ def add(ctx: Context, org_id: str, name: str) -> None:
         (ctx.instance_id, org_id, name),
     )
     ctx.emit(EventKind.ORG_CREATED, org_id, row["state_version"], {"org_id": org_id, "name": name})
+    org_access.inherit(ctx, org_id)
 
 
 def close(ctx: Context, org_id: str) -> None:
@@ -60,6 +64,8 @@ def require_active(ctx: Context, org_id: str) -> None:
 
 
 def bind(ctx: Context, org_id: str, subject_type: SubjectType, subject_id: str) -> None:
+    if not 1 <= len(subject_id.strip()) <= 256:
+        raise ControlError("연결할 사용자 또는 팀 식별자를 확인하십시오.")
     require_active(ctx, org_id)
     existing = fetchone(
         ctx.conn,

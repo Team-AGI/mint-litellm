@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 import uuid
 
 import psycopg
@@ -231,3 +232,68 @@ def test_the_password_is_sealed_per_request_and_claimed_through_litellm(monkeypa
     with pytest.raises(signup.SignupError) as error:
         signup.claim("x", "inv-1", PASSWORD)
     assert error.value.code == "password_policy"
+
+
+def test_signup_approval_can_assign_an_org(world, monkeypatch):
+    monkeypatch.setenv("MINT_EXPORT_HMAC_KEY", "k" * 43)
+    monkeypatch.setattr(signup, "claim", lambda *args: None)
+    submit(world.client, "new-member")
+    request = world.query("SELECT id FROM mint.signup_requests")[0][0]
+    admin = world.session_client("admin")
+    done = admin.post(
+        f"/signup-requests/{request}/approve", data={"csrf": world.csrf(admin), "org_id": "acme"}
+    )
+    assert done.status_code == 303
+    fake = FakeLiteLLM()
+    try:
+        run_job(world, LiteLLMControl(fake.url, CONTROL_KEY), request)
+        assert world.query(
+            "SELECT org_id,subject_id FROM mint.org_bindings WHERE subject_type='user'"
+        ) == [("acme", "user-1")]
+    finally:
+        fake._server.shutdown()
+        fake._server.server_close()
+
+
+@pytest.mark.parametrize("role", ["staff", "admin"])
+def test_invite_is_bound_to_identity_role_organization_and_expiry(world, monkeypatch, role):
+    monkeypatch.setenv("MINT_EXPORT_HMAC_KEY", "k" * 43)
+    monkeypatch.setattr(signup, "claim", lambda *args: None)
+    admin = world.session_client("admin")
+    params = {"email": "member", "role": role, "org_id": "acme", "csrf": world.csrf(admin)}
+
+    def issue():
+        response = admin.post("/signup-requests/invite", data=params)
+        assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+        return re.search(r"<code>([A-Za-z0-9_-]{32})</code>", response.text)[1]
+
+    def accept(code, email="member"):
+        client = world.client
+        client.get("/staff/signup")
+        return client.post(
+            "/staff/signup",
+            data={"csrf": client.cookies[COOKIE], "invite_code": code, "email": email,
+                  "name": "구성원", "password": PASSWORD, "confirm": PASSWORD},
+        )
+
+    expired = issue()
+    world.query("UPDATE mint.org_invitations SET expires_at = now() - interval '1 second'")
+    assert accept(expired).status_code == 400
+    code = issue()
+    assert accept(code, "someone").status_code == 400
+    assert not world.query("SELECT id FROM mint.signup_requests")
+    assert accept(code).status_code == 200
+    assert accept(code).status_code == 400
+    [(request,)] = world.query("SELECT id FROM mint.signup_requests")
+    fake = FakeLiteLLM()
+    try:
+        run_job(world, LiteLLMControl(fake.url, CONTROL_KEY), request)
+        assert world.query(
+            "SELECT org_id FROM mint.org_bindings WHERE subject_id='user-1'"
+        ) == [("acme",)]
+        assert world.query(
+            "SELECT role FROM mint.operators WHERE user_id='user-1'"
+        ) == ([("admin",)] if role == "admin" else [])
+    finally:
+        fake._server.shutdown()
+        fake._server.server_close()

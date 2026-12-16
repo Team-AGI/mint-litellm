@@ -193,19 +193,14 @@ def derive_org(
 ) -> OrgDerivation:
     """주체의 MINT 조직을 유도한다.
 
-    팀이 있으면 팀 바인딩만 보고 사용자 바인딩은 보지 않는다. 팀이 없고 사용자가 있으면
-    사용자 바인딩을 본다. 바인딩이 없으면 기본 조직을 쓴다. 정해진 조직이 없거나 닫혀 있으면
-    조직 없음(``org_id=None``)이며 호출은 조직 경계 사유로 차단된다. 바인딩이 가리키는 조직이
-    닫혀 있을 때 기본 조직으로 대체하지 않는다.
+    사용자에게 직접 연결한 조직은 팀 연결보다 우선한다. 직접 연결이 없으면 팀,
+    그다음 기본 조직을 쓴다. 닫힌 조직은 다른 조직으로 대체하지 않는다.
     """
-    org_id: str | None = None
-    source: OrgSource | None = None
-    if team_id is not None:
+    org_id = bindings.get((SubjectType.USER, user_id)) if user_id else None
+    source = OrgSource.USER
+    if org_id is None and team_id is not None:
         org_id = bindings.get((SubjectType.TEAM, team_id))
         source = OrgSource.TEAM
-    elif user_id is not None:
-        org_id = bindings.get((SubjectType.USER, user_id))
-        source = OrgSource.USER
     if org_id is None:
         org_id, source = default_org_id, OrgSource.DEFAULT
     if org_id is None or org_status.get(org_id) is not OrgStatus.ACTIVE:

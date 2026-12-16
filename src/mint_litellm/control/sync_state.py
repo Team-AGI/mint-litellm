@@ -130,6 +130,50 @@ def pin_satisfied(
     return bool(row and row["observed"] is True and row["applied_sha256"] == sha256(expected))
 
 
+# 조직 승인만 팀에 투영한다. 팀에는 구성원에게 필요한 서버의 합집합을 주고,
+# 각 키와 플러그인에서는 그 사람에게 적용되는 조직 하나만 쓴다.
+_TEAM_ORGS = """
+WITH known(team_id, user_id) AS (
+    SELECT subject_id, NULL::text FROM mint.org_bindings
+      WHERE instance_id = %(iid)s AND subject_type = 'team'
+    UNION SELECT team_id, user_id FROM mint.endpoint_installs
+      WHERE instance_id = %(iid)s AND revoked_at IS NULL
+    UNION SELECT team_id, user_id FROM mint.endpoint_apps
+      WHERE instance_id = %(iid)s AND revoked_at IS NULL AND expires_at > now()
+    UNION SELECT jsonb_array_elements_text(team_ids), user_id FROM mint.directory_users
+      WHERE instance_id = %(iid)s AND gone_at IS NULL
+), member AS (
+    SELECT DISTINCT team_id, mint.subject_org(%(iid)s,team_id,user_id) AS org_id
+    FROM known WHERE team_id IS NOT NULL
+)
+SELECT DISTINCT m.team_id, a.id, a.server_id, a.tools, a.status, a.basis
+FROM member m
+JOIN mint.orgs o ON o.instance_id = %(iid)s AND o.org_id = m.org_id AND o.status = 'active'
+JOIN mint.approvals a ON a.instance_id = o.instance_id AND a.org_id = o.org_id
+JOIN mint.usage_relations r ON r.id = a.relation_id AND r.status = 'active'
+JOIN mint.servers s ON s.instance_id = a.instance_id AND s.server_id = a.server_id
+WHERE a.scope_type = 'org' AND a.scope_id = o.org_id AND a.status = 'active'
+  AND a.valid_from <= now() AND a.valid_until > now() AND a.recert_held_at IS NULL
+  AND s.identity_kind = 'remote' AND s.status IN ('approved','suspended')
+"""
+
+
+def org_team_targets(conn, instance_id: str) -> list[str]:
+    """현재 필요한 팀과 이전 동기화의 철회 대상을 함께 구한다."""
+    return [
+        row["team_id"]
+        for row in fetchall(
+            conn,
+            "SELECT team_id FROM (" + _TEAM_ORGS + ") assigned UNION"
+            " SELECT target_id FROM mint.litellm_grants WHERE instance_id = %(iid)s"
+            " AND target_type = 'team' AND observed IS NOT NULL AND server_id IN"
+            " (SELECT server_id FROM mint.approvals WHERE instance_id = %(iid)s"
+            " AND scope_type = 'org') ORDER BY 1",
+            {"iid": instance_id},
+        )
+    ]
+
+
 def desired_for_target(
     conn: psycopg.Connection, instance_id: str, scope_type: str, scope_id: str
 ) -> Desired:
@@ -148,6 +192,11 @@ def desired_for_target(
         " OR (a.status = 'pending' AND a.valid_until > now()))",
         (instance_id, scope_type, scope_id),
     )
+    if scope_type == "team":
+        rows.extend(fetchall(
+            conn, _TEAM_ORGS + " AND m.team_id = %(team)s",
+            {"iid": instance_id, "team": scope_id},
+        ))
     servers: set[str] = set()
     tools: dict[str, set[str]] = {}
     open_servers: set[str] = set()  # 모든 도구를 허용하는 승인이 있는 서버: 도구 제한을 걸지 않는다
